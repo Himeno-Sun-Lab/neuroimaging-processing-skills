@@ -1,0 +1,23 @@
+{
+  "skill_name": "dwi-processing",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "我有个被试的弥散数据刚从 DICOM 转成了 NIfTI，路径在 sub-002S0413/dwi/dwi.nii.gz（同目录有 .bval/.bvec/.json）。帮我把这批 DWI 做完整的预处理。我记得这个序列好像只有一个相位编码方向，没采反相的 b0。处理完给我预处理后的 DWI、脑掩膜和一张 mean b0（后面要拿去跟 T1 配准）。",
+      "expected_output": "去噪→去Gibbs→(识别到无反相编码→仅eddy并明确告警不做topup、残余磁敏感畸变的局限)→偏置场校正→脑掩膜+mean b0；BIDS derivatives 命名；meta.json 记录 pe_dir/readout/未做topup；status.tsv 标 preproc done。不得凭空补一个相位方向或假装做了完整场校正。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "这个被试的 DWI 预处理已经完成（有 desc-preproc_dwi.nii.gz + bval/bvec 和 brain_mask），T1 也跑完 recon-all 出了 aparc+aseg，并且已经用 cross-modal-registration 把分区传播到了 DWI 空间（space-dwi_desc-DK_dseg.nii.gz），T1→DWI 的仿射变换也有。我想要一个 10000 条 streamline 的全脑概率追踪（要 ACT 和 SIFT2），然后基于这个 DK 分区建结构连接矩阵。",
+      "expected_output": "先按 shell 结构选 CSD（单壳 tournier+csd / 多壳 msmt）；5tt 从 aparc+aseg 生成并用给定变换线性插值对齐到 DWI；tckgen iFOD2 -select 10000 -act -backtrack -seed_dynamic；tcksift2；tck2connectome 用 SIFT2 权重、对称去对角；meta.json 记录 streamline 数与全部追踪/SIFT2 参数；空节点 QC。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "帮我从这个被试预处理后的 DWI 算张量标量图 FA、MD、AD、RD。数据是单壳 b=1000 的。",
+      "expected_output": "确认单壳 b=1000 属低 b、张量有效；dwi2tensor + tensor2metric 出 FA/MD/AD/RD，BIDS 命名 model-tensor_param-*；meta 记录拟合所用 b 值。若数据是高 b 单壳应指出可靠性局限。",
+      "files": []
+    }
+  ]
+}
