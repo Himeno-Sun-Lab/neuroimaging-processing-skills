@@ -1,28 +1,34 @@
 #!/usr/bin/env python3
-"""从配准到 PET/T1 空间的分区（dseg）里，逐 ROI 提取 SUVR 统计并写 CSV。
+"""Extract per-ROI SUVR statistics from a parcellation (dseg) registered to PET/T1 space and write a CSV.
 
-本 skill 的定量产物：cross-modal-registration 把某套 atlas 的分区传播到与 SUVR
-同一空间（`space-pet_desc-<atlas>_dseg.nii.gz`），本脚本按分区标签逐区聚合 SUVR，
-输出每个 ROI 的体素数、均值、标准差、中位数。可选再按复合 ROI 定义聚合一张表。
+This skill's quantitative output: cross-modal-registration propagates an atlas
+parcellation into the same space as the SUVR image (`space-pet_desc-<atlas>_dseg.nii.gz`);
+this script aggregates SUVR region by region over the parcellation labels and
+outputs voxel count, mean, SD and median for each ROI. Optionally, a second table
+is aggregated according to composite ROI definitions.
 
-用法:
+Usage:
     python extract_roi_suvr.py <suvr.nii.gz> <dseg.nii.gz> <out.csv> \
         [--labels labels.tsv] [--min-voxels 10] \
         [--composite composite.json] [--composite-out composite.csv]
 
-要求 <suvr> 与 <dseg> 已在同一空间（相同形状；affine 若不一致会告警，不自动重采样——
-重采样分区标签属于配准职责，应在 cross-modal-registration 完成，不在本 skill 内做）。
+<suvr> and <dseg> must already be in the same space (same shape; an affine mismatch
+triggers a warning; no automatic resampling -- resampling parcellation labels is the
+registration step's responsibility and belongs in cross-modal-registration, not in this skill).
 
---labels（可选，强烈建议提供，否则 region_name 只能用数字标签）支持三种格式，按内容自动识别：
-  1. BIDS dseg TSV：带表头，含 `index` 与 `name`（或 `abbreviation`）列（制表符分隔）；
-  2. FreeSurferColorLUT 风格：无表头，`# ` 注释，每行 `id name R G B A`（空白分隔）；
-  3. JSON：`{"标签值": "区域名", ...}`。
-标签值口径为**分区图像里的整数体素值**。注意有些 atlas（如 FSL Cerebellum）图像值 =
-其 XML index + 1，需按该 atlas 约定把 labels 文件对到图像值，本脚本不替你做偏移猜测。
+--labels (optional, strongly recommended; otherwise region_name can only use numeric labels)
+supports three formats, auto-detected from content:
+  1. BIDS dseg TSV: with header, containing `index` and `name` (or `abbreviation`) columns (tab-separated);
+  2. FreeSurferColorLUT style: no header, `# ` comments, one `id name R G B A` per line (whitespace-separated);
+  3. JSON: `{"label value": "region name", ...}`.
+Label values refer to the **integer voxel values in the parcellation image**. Note that for some
+atlases (e.g. FSL Cerebellum) image value = XML index + 1; map the labels file to image values
+according to that atlas's convention -- this script does not guess the offset for you.
 
---composite（可选）：JSON，形如 {"复合区名": ["区域名A", "区域名B", ...]}，按 region_name
-匹配后**按体素加权**合并各成员 ROI 的均值（等价于把成员 ROI 的体素并起来求均值，
-不是对各 ROI 均值再取简单平均——后者会因 ROI 大小不同而有偏）。缺失的成员名会告警并跳过。
+--composite (optional): JSON of the form {"composite name": ["region name A", "region name B", ...]};
+after matching by region_name, member ROI means are merged **voxel-weighted** (equivalent to
+pooling the member ROIs' voxels and taking the mean, not a simple average of per-ROI means --
+the latter is biased by differing ROI sizes). Missing member names trigger a warning and are skipped.
 """
 import argparse
 import csv
@@ -40,7 +46,7 @@ def load_canonical(path):
 
 
 def parse_labels(path):
-    """返回 {int 标签值: str 名称}。自动识别 JSON / BIDS-TSV / FreeSurfer-LUT。"""
+    """Return {int label value: str name}. Auto-detects JSON / BIDS-TSV / FreeSurfer-LUT."""
     text = Path(path).read_text().strip()
     # 1) JSON
     if text[:1] in "{[":
@@ -48,7 +54,7 @@ def parse_labels(path):
         return {int(k): str(v) for k, v in obj.items()}
     lines = [ln for ln in text.splitlines() if ln.strip()]
     header = lines[0].lower()
-    # 2) BIDS dseg TSV：有表头且含 index/name 列
+    # 2) BIDS dseg TSV: has a header with index/name columns
     if ("index" in header) and ("\t" in lines[0]) and (("name" in header) or ("abbreviation" in header)):
         cols = lines[0].split("\t")
         cols_l = [c.strip().lower() for c in cols]
@@ -60,7 +66,7 @@ def parse_labels(path):
             if len(parts) > max(i_idx, i_name):
                 out[int(float(parts[i_idx]))] = parts[i_name].strip()
         return out
-    # 3) FreeSurferColorLUT 风格：# 注释 + `id name R G B A`
+    # 3) FreeSurferColorLUT style: # comments + `id name R G B A`
     out = {}
     for ln in lines:
         if ln.lstrip().startswith("#"):
@@ -69,7 +75,7 @@ def parse_labels(path):
         if len(parts) >= 2 and parts[0].lstrip("-").isdigit():
             out[int(parts[0])] = parts[1]
     if not out:
-        raise ValueError(f"无法解析 labels 文件（既非 JSON / BIDS-TSV / FreeSurfer-LUT）: {path}")
+        raise ValueError(f"Cannot parse labels file (not JSON / BIDS-TSV / FreeSurfer-LUT): {path}")
     return out
 
 
@@ -79,12 +85,12 @@ def extract(suvr_path, dseg_path, out_csv, labels_path=None, min_voxels=1):
     suvr = suvr.astype(np.float32)
     if suvr.shape != dseg.shape:
         raise ValueError(
-            f"SUVR {suvr.shape} 与 dseg {dseg.shape} 形状不一致；分区须先由 "
-            f"cross-modal-registration 配准/重采样到 SUVR 空间，本脚本不做重采样。"
+            f"SUVR {suvr.shape} and dseg {dseg.shape} shapes differ; the parcellation must first be "
+            f"registered/resampled to SUVR space by cross-modal-registration; this script does not resample."
         )
     if not np.allclose(suvr_aff, dseg_aff, atol=1e-3):
-        print("警告: SUVR 与 dseg 的 affine 不完全一致（canonical 重排后比较），"
-              "请确认二者确在同一空间。", file=sys.stderr)
+        print("Warning: SUVR and dseg affines are not identical (compared after canonical reorientation); "
+              "make sure both are really in the same space.", file=sys.stderr)
 
     labels_map = parse_labels(labels_path) if labels_path else {}
     dseg_int = np.rint(dseg).astype(np.int64)
@@ -117,12 +123,12 @@ def extract(suvr_path, dseg_path, out_csv, labels_path=None, min_voxels=1):
                                            "mean_suvr", "std_suvr", "median_suvr"])
         w.writeheader()
         w.writerows(rows)
-    print(f"已写出 {len(rows)} 个 ROI 的 SUVR 统计: {out_csv}")
+    print(f"Wrote SUVR statistics for {len(rows)} ROIs: {out_csv}")
     return rows, label_to_mean
 
 
 def write_composite(label_to_mean, composite_path, out_csv):
-    """按 region_name 匹配，把成员 ROI 的体素并起来求加权均值。"""
+    """Match by region_name and compute the voxel-weighted mean over the pooled member ROIs."""
     comp = json.loads(Path(composite_path).read_text())
     out_csv = Path(out_csv)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -139,10 +145,10 @@ def write_composite(label_to_mean, composite_path, out_csv):
             else:
                 missing.append(mname)
         if missing:
-            print(f"警告: 复合区 {cname!r} 缺少成员 {missing}（分区里没有对应 region_name），"
-                  f"已按现有 {len(found)} 个成员计算。", file=sys.stderr)
+            print(f"Warning: composite {cname!r} is missing members {missing} (no matching region_name in the parcellation); "
+                  f"computed from the {len(found)} members present.", file=sys.stderr)
         if den == 0:
-            print(f"警告: 复合区 {cname!r} 无任何成员命中，跳过。", file=sys.stderr)
+            print(f"Warning: composite {cname!r} matched no members; skipped.", file=sys.stderr)
             continue
         rows.append({"composite_name": cname, "n_members": len(found),
                      "n_voxels": int(den), "mean_suvr": round(num / den, 4)})
@@ -150,20 +156,20 @@ def write_composite(label_to_mean, composite_path, out_csv):
         w = csv.DictWriter(f, fieldnames=["composite_name", "n_members", "n_voxels", "mean_suvr"])
         w.writeheader()
         w.writerows(rows)
-    print(f"已写出 {len(rows)} 个复合 ROI 的 SUVR: {out_csv}")
+    print(f"Wrote SUVR for {len(rows)} composite ROIs: {out_csv}")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("suvr", help="SUVR 体积（与 dseg 同空间）")
-    p.add_argument("dseg", help="分区标签图（整数标签，同空间）")
-    p.add_argument("out_csv", help="逐 ROI SUVR 输出 CSV 路径")
+    p.add_argument("suvr", help="SUVR volume (same space as dseg)")
+    p.add_argument("dseg", help="Parcellation label image (integer labels, same space)")
+    p.add_argument("out_csv", help="Output CSV path for per-ROI SUVR")
     p.add_argument("--labels", default=None,
-                   help="标签→名称查表（BIDS dseg.tsv / FreeSurferColorLUT / JSON），不传则用数字标签名")
-    p.add_argument("--min-voxels", type=int, default=1, help="ROI 体素数下限，低于则跳过（默认 1）")
-    p.add_argument("--composite", default=None, help="复合 ROI 定义 JSON（可选）")
-    p.add_argument("--composite-out", default=None, help="复合 ROI 输出 CSV（配合 --composite）")
+                   help="Label-to-name lookup table (BIDS dseg.tsv / FreeSurferColorLUT / JSON); if omitted, numeric label names are used")
+    p.add_argument("--min-voxels", type=int, default=1, help="Minimum ROI voxel count; ROIs below it are skipped (default 1)")
+    p.add_argument("--composite", default=None, help="Composite ROI definition JSON (optional)")
+    p.add_argument("--composite-out", default=None, help="Composite ROI output CSV (used with --composite)")
     args = p.parse_args()
 
     _, label_to_mean = extract(args.suvr, args.dseg, args.out_csv,

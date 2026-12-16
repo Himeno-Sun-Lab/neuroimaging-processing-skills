@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
-"""生成 SUVR 图叠加在 T1 上的多切片 QC 可视化（矢状/冠状/轴位），并在下方附一张
-体素值分布直方图（标注阈值 threshold 与全脑均值 mean 的位置）。
+"""Generate a multi-slice QC visualization of the SUVR image overlaid on T1
+(sagittal/coronal/axial), with a voxel value distribution histogram below
+(marking the threshold and the whole-brain mean).
 
-用法:
+Usage:
     python plot_suvr_overlay.py <t1.nii.gz> <suvr.nii.gz> <output.png> \
         [--brain-mask mask.nii.gz] [--alpha 0.6] [--n-slices 9] \
         [--suvr-label SUVR] [--threshold 1.11] [--cmap PET|RdYlBu_r]
 
-要求 T1 与 SUVR 已配准到同一空间（相同形状与 affine）。
+T1 and SUVR must already be registered to the same space (same shape and affine).
 
-**默认（推荐）方式**：底图传原始整颗 T1（未脑提取，保留颅骨/头皮做解剖参照），并用
---brain-mask 传入独立脑掩膜——底图显示全头、便于核查配准与解剖定位，而 SUVR 叠加、
-色标窗宽、切片范围、直方图统计全部限定在脑掩膜内，脑外的配准/插值噪声不会被着色叠加、
-也不会拉偏色标范围。若手头只有已脑提取的 T1（脑外体素为 0）、又没有单独掩膜，可省略
---brain-mask，脚本回退为拿"T1 非零区"当脑掩膜（底图即脑提取后的样子）；两种方式叠加/
-统计口径一致，区别只在底图是否带颅外结构。
+**Default (recommended) approach**: pass the original whole-head T1 as the underlay (not
+skull-stripped, keeping skull/scalp as anatomical reference) and pass a separate brain mask via
+--brain-mask -- the underlay shows the whole head, making it easy to check registration and
+anatomical localization, while the SUVR overlay, colormap window, slice range and histogram
+statistics are all restricted to the brain mask, so registration/interpolation noise outside the
+brain is neither colored in the overlay nor allowed to skew the colormap range. If you only have a
+skull-stripped T1 (voxels outside the brain = 0) and no separate mask, you may omit
+--brain-mask; the script then falls back to using the "nonzero T1 region" as the brain mask (the
+underlay looks skull-stripped). Both approaches use the same overlay/statistics definitions; the
+only difference is whether the underlay includes extracranial structures.
 
---threshold 是示踪剂的阳性截断值（如 AV45 全脑小脑参考的 1.11），仅用于在直方图上
-画一条参考线并统计超阈体素占比。**不设默认值**：不传则不画阈值线（遵守"关键参数
-缺失时不臆造"的核心原则，阈值随示踪剂/参考区/队列而变，不可写死）。全脑均值（mean）
-永远从脑掩膜内实际数据算出并标注，不依赖阈值。
+--threshold is the tracer's positivity cutoff (e.g. 1.11 for AV45 with a whole-cerebellum
+reference), used only to draw a reference line on the histogram and to compute the fraction of
+suprathreshold voxels. **It has no default**: if not passed, no threshold line is drawn (following
+the core principle "do not invent missing key parameters"; the threshold varies with
+tracer/reference region/cohort and must not be hard-coded). The whole-brain mean is always
+computed from the actual data inside the brain mask and annotated, independent of the threshold.
 """
 import argparse
 import sys
@@ -33,23 +40,24 @@ import matplotlib.pyplot as plt
 import nibabel as nib
 import numpy as np
 
-# canonical (RAS+) 重排后，三个数组轴的解剖学含义固定：
-# axis0 = L→R（矢状轴，垂直于此轴切片得到矢状面）
-# axis1 = P→A（冠状轴，垂直于此轴切片得到冠状面）
-# axis2 = I→S（轴位轴，垂直于此轴切片得到轴位面）
-# 不能按数组形状的原始轴序猜测三视图对应关系——不同 NIfTI 文件的存储方向可能不同，
-# 必须先用 nib.as_closest_canonical 统一重排，三个轴的解剖学含义才确定。
+# After canonical (RAS+) reorientation, the anatomical meaning of the three array axes is fixed:
+# axis0 = L→R (sagittal axis; slicing perpendicular to it gives sagittal planes)
+# axis1 = P→A (coronal axis; slicing perpendicular to it gives coronal planes)
+# axis2 = I→S (axial axis; slicing perpendicular to it gives axial planes)
+# Do not guess the view mapping from the array's original axis order -- different NIfTI files may
+# be stored in different orientations; the axes only have a definite anatomical meaning after
+# reorienting with nib.as_closest_canonical.
 PLANES = [(0, "Sagittal"), (1, "Coronal"), (2, "Axial")]
 
-# 可选 SUVR 色标。overlay/色标/直方图三处共用同一个，保证可对读。
+# Available SUVR colormaps. The same one is shared by overlay/colorbar/histogram so they can be read against each other.
 CMAP_CHOICES = ("PET", "RdYlBu_r")
 
 
 def resolve_cmap(name):
-    """按名称返回 colormap。
-    - PET   : 核医学常见 PET 彩虹标度（黑→蓝→青→绿→黄→橙→红→白），突出高摄取。
-    - RdYlBu_r: 蓝→黄→红 发散标度（matplotlib 内置），低于/高于参考区两侧分色，
-              适合以 1.0 为中心的 SUVR。
+    """Return the colormap by name.
+    - PET   : PET rainbow scale common in nuclear medicine (black→blue→cyan→green→yellow→orange→red→white), emphasizing high uptake.
+    - RdYlBu_r: blue→yellow→red diverging scale (matplotlib built-in), coloring below/above the reference region differently,
+              suited to SUVR centered at 1.0.
     """
     if name == "RdYlBu_r":
         return plt.cm.RdYlBu_r
@@ -59,7 +67,7 @@ def resolve_cmap(name):
             (0.375, "#00ffff"), (0.50, "#00ff00"), (0.65, "#ffff00"),
             (0.80, "#ff8000"), (0.90, "#ff0000"), (1.00, "#ffffff"),
         ])
-    raise ValueError(f"未知 colormap: {name!r}（可选 {CMAP_CHOICES}）")
+    raise ValueError(f"Unknown colormap: {name!r} (choices: {CMAP_CHOICES})")
 
 
 def load_canonical(path):
@@ -75,11 +83,12 @@ def robust_window(values, lo=1, hi=99):
 
 
 def slice_indices_in_bbox(mask, axis, n=9, margin_frac=0.08):
-    """在脑组织实际占据的范围（而非整幅图像的范围）内取 n 个等间距切片索引。
+    """Take n equally spaced slice indices within the extent actually occupied by brain tissue (not the whole image).
 
-    直接按图像整体尺寸等分（如 5%~95%）时，若脑组织没有充满整个视野（常见于未裁剪的
-    原始 FOV），首尾几张切片会落在脑外空白区，QC 图里出现空白格。改为按脑掩膜的
-    包围盒取切片，保证每张图都落在有意义的解剖范围内。
+    Dividing the whole image extent evenly (e.g. 5%~95%) means that if the brain does not fill the
+    field of view (common with an uncropped original FOV), the first and last slices fall in empty
+    space outside the brain and the QC figure shows blank panels. Taking slices within the brain
+    mask's bounding box instead guarantees every panel falls within a meaningful anatomical range.
     """
     idx_along_axis = np.where(mask)[axis]
     if idx_along_axis.size == 0:
@@ -94,10 +103,11 @@ def slice_indices_in_bbox(mask, axis, n=9, margin_frac=0.08):
 
 
 def overlay_rgba(slice_vals, cmap, vmin, vmax, brain_slice, alpha):
-    """把 SUVR 切片映射为 RGBA，脑组织外强制透明（alpha=0）。
+    """Map an SUVR slice to RGBA, forcing everything outside brain tissue to be transparent (alpha=0).
 
-    若不按脑掩膜置零透明度，脑外的配准/插值噪声会跟脑内组织一起被着色叠加，
-    整幅图会被这些噪声值主导的色标范围冲淡，看不出脑内真实的摄取分布对比。
+    Without zeroing the alpha outside the brain mask, registration/interpolation noise outside the
+    brain gets colored in the overlay together with brain tissue, and the whole image is washed out
+    by a colormap range dominated by those noise values, hiding the true uptake contrast inside the brain.
     """
     norm = mcolors.Normalize(vmin=vmin, vmax=vmax, clip=True)
     rgba = cmap(norm(slice_vals)).copy()
@@ -106,11 +116,13 @@ def overlay_rgba(slice_vals, cmap, vmin, vmax, brain_slice, alpha):
 
 
 def draw_histogram(ax, values, cmap, vmin, vmax, mean_val, threshold, suvr_label):
-    """在 ax 上画脑内体素值分布直方图：柱子按值用 overlay 同一 cmap 上色，
-    黄色实线标全脑均值，白色虚线标阈值（若提供）。
+    """Draw the in-brain voxel value distribution histogram on ax: bars are colored by value with the
+    same cmap as the overlay, a solid yellow line marks the whole-brain mean, a dashed white line
+    marks the threshold (if given).
 
-    色标归一化（vmin/vmax）与上方 overlay/colorbar 完全一致，使直方图柱色、
-    脑图叠加色、色标三者对得上；均值线永远画，阈值线仅在传入 threshold 时画。
+    The colormap normalization (vmin/vmax) is identical to the overlay/colorbar above, so histogram
+    bar colors, brain overlay colors and the colorbar all match; the mean line is always drawn, the
+    threshold line only when threshold is passed.
     """
     values = values[np.isfinite(values)]
     pad = (vmax - vmin) * 0.15
@@ -147,19 +159,19 @@ def plot_suvr_overlay(t1_path, suvr_path, out_path, brain_mask_path=None,
 
     if t1.shape != suvr.shape:
         raise ValueError(
-            f"T1 {t1.shape} 与 SUVR {suvr.shape} 形状不一致，需先配准到同一空间才能叠加显示"
+            f"T1 {t1.shape} and SUVR {suvr.shape} shapes differ; they must be registered to the same space before overlaying"
         )
     if not np.allclose(t1_affine, suvr_affine, atol=1e-3):
         print(
-            "警告: T1 与 SUVR 的 affine 不完全一致（已按 canonical 重排后比较），"
-            "叠加位置可能有偏差，请确认二者确已配准到同一空间。",
+            "Warning: T1 and SUVR affines are not identical (compared after canonical reorientation); "
+            "the overlay position may be off; make sure both are really registered to the same space.",
             file=sys.stderr,
         )
 
     if brain_mask_path:
         mask, mask_affine = load_canonical(brain_mask_path)
         if mask.shape != t1.shape:
-            raise ValueError(f"脑掩膜形状 {mask.shape} 与 T1 {t1.shape} 不一致")
+            raise ValueError(f"Brain mask shape {mask.shape} does not match T1 {t1.shape}")
         brain = mask > 0
     else:
         brain = t1 > 0
@@ -171,12 +183,12 @@ def plot_suvr_overlay(t1_path, suvr_path, out_path, brain_mask_path=None,
     brain_vals = brain_vals[np.isfinite(brain_vals)]
     mean_val = float(brain_vals.mean()) if brain_vals.size else 0.0
 
-    # 布局：上半 3 行三视图切片（bottom=0.30 之上），下半一条通栏直方图（0.06~0.24），
-    # 色标只覆盖切片区高度、不伸进直方图区。
+    # Layout: top part has 3 rows of three-view slices (above bottom=0.30), bottom part has one
+    # full-width histogram (0.06~0.24); the colorbar only spans the slice area height, not the histogram area.
     fig = plt.figure(figsize=(n_slices * 2.2, 10.0), facecolor="black")
-    # 显式关闭布局引擎：若运行环境的 matplotlib 全局配置开启了 constrained_layout，
-    # 它会重新接管所有 axes 的位置、无视下面手动设置的 GridSpec 边距，导致用
-    # fig.add_axes 单独加的色标轴/直方图轴与图像重叠。
+    # Explicitly disable the layout engine: if the runtime's global matplotlib config enables
+    # constrained_layout, it takes over all axes positions and ignores the GridSpec margins set
+    # manually below, so the colorbar/histogram axes added separately via fig.add_axes overlap the images.
     fig.set_layout_engine(None)
     gs = fig.add_gridspec(
         3, n_slices, hspace=0.03, wspace=0.02,
@@ -196,8 +208,8 @@ def plot_suvr_overlay(t1_path, suvr_path, out_path, brain_mask_path=None,
                 overlay_rgba(suvr_sl, cmap, suvr_vmin, suvr_vmax, brain_sl, alpha),
                 interpolation="bilinear", aspect="equal",
             )
-            # 不用 ax.axis("off")：它会连同 y 轴一起隐藏，导致下面设的行标签
-            # （Sagittal/Coronal/Axial）也一并消失。改为只关闭刻度和边框。
+            # Do not use ax.axis("off"): it also hides the y axis, so the row labels set below
+            # (Sagittal/Coronal/Axial) would disappear too. Only turn off ticks and spines instead.
             ax.set_xticks([])
             ax.set_yticks([])
             for spine in ax.spines.values():
@@ -205,7 +217,7 @@ def plot_suvr_overlay(t1_path, suvr_path, out_path, brain_mask_path=None,
             if col == 0:
                 ax.set_ylabel(label, color="white", fontsize=10)
 
-    # 色标：只覆盖切片区（top=0.93, bottom=0.32），不伸进下方直方图区。
+    # Colorbar: spans only the slice area (top=0.93, bottom=0.32), not extending into the histogram area below.
     cax = fig.add_axes((0.92, 0.34, 0.014, 0.57))
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=mcolors.Normalize(suvr_vmin, suvr_vmax))
     cb = fig.colorbar(sm, cax=cax)
@@ -214,7 +226,7 @@ def plot_suvr_overlay(t1_path, suvr_path, out_path, brain_mask_path=None,
     plt.setp(cb.ax.yaxis.get_ticklabels(), color="white", fontsize=8)
     cb.outline.set_edgecolor("white")
 
-    # 通栏直方图：与上方色标共用 suvr_vmin/vmax 归一化，柱色一致。
+    # Full-width histogram: shares the suvr_vmin/vmax normalization with the colorbar above, so bar colors match.
     ax_hist = fig.add_axes((0.06, 0.06, 0.84, 0.18))
     draw_histogram(ax_hist, brain_vals, cmap, suvr_vmin, suvr_vmax,
                    mean_val, threshold, suvr_label)
@@ -231,27 +243,27 @@ def plot_suvr_overlay(t1_path, suvr_path, out_path, brain_mask_path=None,
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(str(out), dpi=160, facecolor="black", bbox_inches="tight")
     plt.close(fig)
-    print(f"QC 叠加图（含分布直方图）已保存: {out}")
+    print(f"QC overlay figure (with distribution histogram) saved: {out}")
     return out
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("t1", help="T1 图像路径（推荐传原始整颗 T1，配合 --brain-mask）")
-    p.add_argument("suvr", help="SUVR 图路径（与 T1 同空间）")
-    p.add_argument("output", help="输出 PNG 路径")
+    p.add_argument("t1", help="T1 image path (recommended: original whole-head T1, together with --brain-mask)")
+    p.add_argument("suvr", help="SUVR image path (same space as T1)")
+    p.add_argument("output", help="Output PNG path")
     p.add_argument("--brain-mask", default=None,
-                   help="脑掩膜路径（推荐默认提供）：底图用整颗 T1、叠加/统计限定在此掩膜内；"
-                        "不传则回退为拿 T1 非零区当掩膜（仅适用于已脑提取的 T1）")
-    p.add_argument("--alpha", type=float, default=0.6, help="叠加透明度（默认 0.6）")
-    p.add_argument("--n-slices", type=int, default=9, help="每个视图的切片数（默认 9）")
-    p.add_argument("--suvr-label", default="SUVR", help="色标/直方图轴标签，如指明参考区")
+                   help="Brain mask path (recommended by default): the underlay uses the whole-head T1, overlay/statistics are restricted to this mask; "
+                        "if omitted, falls back to using the nonzero T1 region as the mask (only suitable for a skull-stripped T1)")
+    p.add_argument("--alpha", type=float, default=0.6, help="Overlay opacity (default 0.6)")
+    p.add_argument("--n-slices", type=int, default=9, help="Number of slices per view (default 9)")
+    p.add_argument("--suvr-label", default="SUVR", help="Colorbar/histogram axis label, e.g. naming the reference region")
     p.add_argument("--threshold", type=float, default=None,
-                   help="示踪剂阳性阈值（如 AV45=1.11），仅用于直方图参考线与超阈占比；"
-                        "不传则不画阈值线（不臆造默认值）")
+                   help="Tracer positivity threshold (e.g. AV45=1.11), used only for the histogram reference line and suprathreshold fraction; "
+                        "if omitted, no threshold line is drawn (no invented default)")
     p.add_argument("--cmap", choices=CMAP_CHOICES, default="PET",
-                   help="SUVR 色标：PET（核医学彩虹标度，默认）或 RdYlBu_r（蓝-黄-红发散，适合以参考区为中心的 SUVR）")
+                   help="SUVR colormap: PET (nuclear-medicine rainbow scale, default) or RdYlBu_r (blue-yellow-red diverging, suited to SUVR centered on the reference region)")
     args = p.parse_args()
     plot_suvr_overlay(
         args.t1, args.suvr, args.output,

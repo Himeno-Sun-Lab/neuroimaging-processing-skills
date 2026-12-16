@@ -1,42 +1,42 @@
-# _shared — 开发维护工具（不随 skill 分发）
+# _shared — development and maintenance tools (not distributed with the skills)
 
-这个目录是整套 skill 的**开发期维护工具**，**不属于任何 skill 的分发包**，也不要放进 Claude 的 skills 目录。它的作用是让 8 个 skill 在维护时保持一致，同时每个 skill 分发时仍然自包含。
+This directory holds the **development-time maintenance tools** for the whole skill suite. It **is not part of any skill's distribution package**, and must not be put into Claude's skills directory either. Its purpose is to keep the 8 skills consistent during maintenance while each skill stays self-contained when distributed.
 
-## 文件
+## Files
 
-- **conventions.md** — 共享约定的单一来源。日常只改这里。
-  - `missing-parameter-principle`：参数缺失时询问或标记，不用固定值代替
-  - `bids-output-contract`：BIDS 输出目录/命名契约（dicom-to-nifti 产出、下游消费）
-  - `registration-derivatives-contract`：配准双向变换契约（含 fMRIPrep 复用）
-  - `interpolation-methods`：插值方法按数据类型选（离散最近邻、连续线性等）
-  - `methods-text-prompt`：处理步骤完成后询问用户是否生成方法学文本
-  - `registration-similarity-qc-alert`：配准相似度指标异常低时生成三视图提示，提醒核查原始数据而非只调参重跑
-  - `long-task-monitoring`：长任务需间隔检查进度，防止卡死无人察觉
-  - `toolchain-check`：项目首次用到某工具链时向用户确认并固化到 `.neuroimaging-tools.yaml`
-  - `prefer-local-tool-docs`：工具用法不确定时查本地帮助文档，不靠训练知识/网络搜索猜
+- **conventions.md** — single source for the shared conventions. Day to day, edit only this file.
+  - `missing-parameter-principle`: when a parameter is missing, ask or flag it; do not substitute a fixed value
+  - `bids-output-contract`: BIDS output directory/naming contract (produced by dicom-to-nifti, consumed downstream)
+  - `registration-derivatives-contract`: bidirectional registration transform contract (including fMRIPrep reuse)
+  - `interpolation-methods`: choose the interpolation method by data type (nearest neighbor for discrete, linear for continuous, etc.)
+  - `methods-text-prompt`: after a processing step completes, ask the user whether to generate methods text
+  - `registration-similarity-qc-alert`: when the registration similarity metric is abnormally low, generate a three-view figure and prompt the user to check the raw data rather than just tuning parameters and rerunning
+  - `long-task-monitoring`: long tasks need periodic progress checks so hangs do not go unnoticed
+  - `toolchain-check`: the first time a project uses a toolchain, confirm it with the user and persist it to `.neuroimaging-tools.yaml`
+  - `prefer-local-tool-docs`: when unsure how to use a tool, consult its local help docs instead of guessing from training knowledge/web searches
 
-- **sync_conventions.py** — 把 conventions.md 各段落同步内联进各 skill SKILL.md 的
-  `<!-- CONVENTIONS:<id>:START -->` 与 `<!-- CONVENTIONS:<id>:END -->` 之间。
+- **sync_conventions.py** — syncs each section of conventions.md inline into each skill's SKILL.md, between
+  `<!-- CONVENTIONS:<id>:START -->` and `<!-- CONVENTIONS:<id>:END -->`.
   ```
-  python3 sync_conventions.py --conventions conventions.md --root <skills父目录>
+  python3 sync_conventions.py --conventions conventions.md --root <skills parent dir>
   ```
-  幂等：内容一致时报“无变化”。
+  Idempotent: reports "no change" when the content is already identical.
 
-- **check_references.py** — 检测两类问题：悬空引用（引用的文件在本 skill 内不存在）、
-  跨 skill 引用（指向别的 skill 文件夹内部文件，运行时读不到）。
+- **check_references.py** — detects two kinds of problems: dangling references (the referenced file does not exist within this skill) and
+  cross-skill references (pointing to a file inside another skill folder, which cannot be read at runtime).
   ```
-  python3 check_references.py --root <skills父目录>
+  python3 check_references.py --root <skills parent dir>
   ```
-  只检查 skill 内部文档引用（.md 互引、references//scripts//assets/ 路径），
-  自动忽略数据产物文件名和外部工具命令。
+  Only checks internal skill document references (.md cross-references, references//scripts//assets/ paths);
+  data output filenames and external tool commands are ignored automatically.
 
-## 典型维护流程
+## Typical Maintenance Workflow
 
-1. 要改一条通用约定 → 编辑 conventions.md → 跑 sync_conventions.py → 所有引用该约定的 skill 同步更新。
-2. 新增一个 skill、或某 skill 要引用某条约定 → 在其 SKILL.md 放对应的 START/END marker（内容可先留空）→ 跑 sync_conventions.py 灌入正文。
-3. 改动任何 skill 后 → 跑 check_references.py 确认无悬空/跨 skill 引用。
-4. 确认无误后重新打包各 skill 分发。
+1. To change a general convention → edit conventions.md → run sync_conventions.py → every skill that references the convention is updated in sync.
+2. Adding a new skill, or a skill needs to reference a convention → put the corresponding START/END markers in its SKILL.md (the content can be left empty at first) → run sync_conventions.py to fill in the text.
+3. After changing any skill → run check_references.py to confirm there are no dangling/cross-skill references.
+4. Once everything checks out, repackage each skill for distribution.
 
-## 为什么这样设计
+## Why It Is Designed This Way
 
-“整套分发”下仍坚持每个 skill 自包含（约定内联而非跨文件引用），是因为运行时每个 skill 只能稳定读到自己文件夹内的文件——即使打包在一起，运行时也读不到隔壁 skill 或上层目录的文件。marker + 同步脚本让“单一来源维护”和“分发自包含”两个目标同时成立。
+Even under "whole-suite distribution", each skill is kept self-contained (conventions are inlined rather than referenced across files), because at runtime each skill can only reliably read files inside its own folder -- even when packaged together, it cannot read files of a neighboring skill or of a parent directory at runtime. The markers + sync script let the two goals "single-source maintenance" and "self-contained distribution" hold at the same time.

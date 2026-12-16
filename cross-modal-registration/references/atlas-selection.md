@@ -1,54 +1,54 @@
-# 图谱选择与变换组合
+# Atlas selection and transform composition
 
-## 两类图谱，流程不同
+## Two kinds of atlas, different workflows
 
-### 原生分区（FreeSurfer aparc+aseg / Destrieux）
-由 `t1-t2-structural-processing` 直接在被试自己的 T1 空间产出，**已经在 T1 空间，不需要额外的标准空间配准步骤**。传播到目标模态空间只需要一次 T1→目标空间的变换（见 `dwi-space.md`/`pet-space.md`/`fmri-space.md`）。
+### Native parcellations (FreeSurfer aparc+aseg / Destrieux)
+Produced by `t1-t2-structural-processing` directly in the subject's own T1 space; **already in T1 space, so no additional standard-space registration step is needed**. Propagating to the target-modality space only requires one T1→target-space transform (see `dwi-space.md`/`pet-space.md`/`fmri-space.md`).
 
-适合：个体解剖结构分析、结构连接的解剖学 ROI、临床病例报告（分区与个体解剖直接对应，易于解释）。
+Suited to: individual anatomical analysis, anatomical ROIs for structural connectivity, clinical case reports (parcels correspond directly to individual anatomy and are easy to interpret).
 
-### 标准空间图谱（Schaefer、AAL 等）
-定义在标准模板空间（如 MNI152），需要先把图谱从标准空间变换到被试 T1 空间，再传播到目标模态空间。
+### Standard-space atlases (Schaefer, AAL, etc.)
+Defined in a standard template space (e.g. MNI152); the atlas must first be transformed from standard space to the subject's T1 space, then propagated to the target-modality space.
 
-适合：跨被试比较、基于功能网络的分析（Schaefer 按功能网络划分，适合功能连接研究）、需要与已发表文献使用相同图谱以便比较结果。
+Suited to: cross-subject comparison, functional-network-based analysis (Schaefer is divided by functional networks and suits functional connectivity studies), and cases needing the same atlas as published literature so results can be compared.
 
-**用哪套图谱取决于分析目的，不是配准这一步能替用户决定的事**——见 SKILL.md 核心原则第 2 条，缺失时必须询问。
+**Which atlas to use depends on the analysis goal; it is not something the registration step can decide for the user** - see SKILL.md core principle 2; if missing, you must ask.
 
-## 标准空间图谱的处理流程
+## Workflow for standard-space atlases
 
-### 第 1 步：T1 → MNI 非线性配准
+### Step 1: T1 → MNI nonlinear registration
 
 ```bash
-antsRegistrationSyN.sh -d 3 -f <MNI152模板> -m <T1脑提取后> \
-  -o <输出前缀_T1到MNI_> -t s
+antsRegistrationSyN.sh -d 3 -f <MNI152 template> -m <skull-stripped T1> \
+  -o <output prefix_T1toMNI_> -t s
 ```
 
-`-t s` 表示做刚性+仿射+SyN 非线性配准的完整流程，输出包含正向和反向的复合变换（`.h5` 文件，同时含仿射和形变场，ANTs 会自动处理组合）。
+`-t s` runs the full rigid + affine + SyN nonlinear registration; the outputs include forward and inverse composite transforms (`.h5` files containing both the affine and the deformation field; ANTs handles the composition automatically).
 
-### 第 2 步：组合变换，一次性传播到目标模态空间
+### Step 2: Compose transforms and propagate to the target-modality space in one pass
 
-**不要**先把图谱从 MNI 重采样到 T1 空间、再单独重采样到目标模态空间——这是两次插值，即使都用最近邻，边界也会因为两次离散化而产生额外的锯齿和信息损失（核心原则第 5 条）。
+**Do not** first resample the atlas from MNI to T1 space and then separately resample to the target-modality space - that is two interpolations; even with nearest neighbour both times, the double discretization introduces extra jagged boundaries and information loss (core principle 5).
 
-正确做法是用 `antsApplyTransforms` 一次性提供多个变换，按从目标空间回溯到源空间的顺序（ANTs 变换是从右到左应用）：
+The correct approach is to give `antsApplyTransforms` multiple transforms at once, ordered tracing back from the target space to the source space (ANTs applies transforms right to left):
 
 ```bash
 antsApplyTransforms -d 3 \
-  -i <MNI空间图谱.nii.gz> \
-  -r <目标模态空间参考图，如mean_b0/PET图/mean_bold> \
-  -o <输出_space-<目标空间>_desc-<atlas>_dseg.nii.gz> \
-  -t <T1到目标模态空间的变换> \
-  -t <MNI到T1的反向变换（T1到MNI变换的inverse warp）> \
+  -i <MNI-space atlas.nii.gz> \
+  -r <target-modality reference image, e.g. mean_b0/PET image/mean_bold> \
+  -o <output_space-<target space>_desc-<atlas>_dseg.nii.gz> \
+  -t <T1-to-target-modality transform> \
+  -t <MNI-to-T1 inverse transform (inverse warp of the T1-to-MNI transform)> \
   --interpolation NearestNeighbor
 ```
 
-`-t` 的顺序：ANTs 从最后一个开始应用到最前一个，所以先应用"MNI→T1"再应用"T1→目标空间"，对应命令行里后写的先算——具体到某个 ANTs 版本的参数顺序约定，执行前用小范围测试数据核对一次方向是否正确（比如传播一个已知在左侧的 ROI，检查落点是否确实在目标图像左侧），不要凭记忆假设顺序一定正确就直接批量跑。
+Order of `-t`: ANTs applies them from the last to the first, so "MNI→T1" is applied first and then "T1→target space" - the one written later on the command line is computed first. For the parameter-order convention of a specific ANTs version, verify the direction once with a small test dataset before running (e.g. propagate an ROI known to be on the left and check that it lands on the left of the target image); do not assume from memory that the order is correct and go straight to batch runs.
 
-FSL 生态同理：先得到 T1→目标空间的 `.mat`，MNI→T1 通常用 FNIRT 得到非线性 warp，用 `applywarp --premat` 或 `--postmat` 组合，具体参数方向同样需要小范围验证。
+The FSL ecosystem works the same way: first obtain the T1→target-space `.mat`; MNI→T1 is usually a nonlinear warp from FNIRT; combine them with `applywarp --premat` or `--postmat`. The exact parameter directions likewise need small-scale verification.
 
-## 多图谱需求
+## Multiple-atlas requirements
 
-若同一分析同时要原生分区和标准空间图谱（比如结构连接用 Desikan-Killiany、功能连接用 Schaefer），两套图谱各自独立走各自的流程，产出各自的 `desc-<atlas>_dseg.nii.gz`，不要试图合并成一个文件——保持每套图谱独立可追溯，下游 skill 按需读取对应的 `desc-` 标签。
+If one analysis needs both a native parcellation and a standard-space atlas (e.g. Desikan-Killiany for structural connectivity, Schaefer for functional connectivity), each atlas goes through its own workflow independently and produces its own `desc-<atlas>_dseg.nii.gz`. Do not try to merge them into one file - keep each atlas independently traceable; downstream skills read the corresponding `desc-` label as needed.
 
-## 常见坑
-- 用了错误方向的变换（MNI→T1 用成了 T1→MNI）：结果通常是图谱整体错位或严重扭曲，肉眼可辨，QC 阶段务必检查。
-- 忘记同时提供两个变换、只传播了 T1→目标空间但图谱还在 MNI 坐标：结果是图谱大小、位置与目标图像完全对不上，属于明显失败，不会被误认为"配准还行"。
+## Common pitfalls
+- Using a transform in the wrong direction (T1→MNI used in place of MNI→T1): the atlas is usually globally misplaced or severely distorted, visible to the eye; be sure to check during QC.
+- Forgetting to supply both transforms, propagating only T1→target space while the atlas is still in MNI coordinates: the atlas size and position do not match the target image at all; this is an obvious failure and will not be mistaken for "registration is OK".

@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""从 BIDS DWI 的 JSON sidecar 提取 dwifslpreproc 需要的相位编码方向与读出时间。
+"""Extract the phase-encoding direction and readout time needed by dwifslpreproc from a BIDS DWI JSON sidecar.
 
-用法:
-    python prepare_pe_params.py <dwi.json> [--rpe-b0 <反相编码b0.nii.gz>]
+Usage:
+    python prepare_pe_params.py <dwi.json> [--rpe-b0 <reverse_pe_b0.nii.gz>]
 
-以 JSON 打印到 stdout：{"pe_dir","readout_time","readout_source","has_rpe","rpe_b0"}。
-供 preprocess_dwi.sh 读取后拼 dwifslpreproc 的 -pe_dir / -readout_time / -rpe_* 参数。
+Prints JSON to stdout: {"pe_dir","readout_time","readout_source","has_rpe","rpe_b0"}.
+Read by preprocess_dwi.sh to assemble the -pe_dir / -readout_time / -rpe_* arguments of dwifslpreproc.
 
-设计遵循 SKILL 核心原则第 1 条「关键参数缺失不臆造」：
-- **PhaseEncodingDirection 缺失 → 非零退出并报错**。相位编码方向决定畸变校正朝哪个方向做，
-  方向错会让校正朝反方向进行、结果看似完成实则错误，绝不能猜（i/j/k 各有 + / -，无从默认）。
-- TotalReadoutTime 缺失时按顺序回退：EffectiveEchoSpacing×(ReconMatrixPE−1) 估算 → 若仍缺，
-  且**没有反相编码数据**（只做 eddy、不做 topup，读出时间不参与几何校正）时用相对值 0.05
-  并在 readout_source 标注 "fallback-relative"；若**有** rpe（要做 topup），读出时间缺失会
-  影响场图尺度，此时同样报错要求补齐。readout_source 字段全程透明标注来源。
+Designed according to SKILL core principle 1, "never invent missing key parameters":
+- **Missing PhaseEncodingDirection -> exit non-zero with an error.** The phase-encoding direction determines
+  the direction of distortion correction; a wrong direction makes the correction go the opposite way, so the
+  result looks complete but is actually wrong. Never guess (i/j/k each have + / -; there is no sensible default).
+- If TotalReadoutTime is missing, fall back in order: estimate as EffectiveEchoSpacing×(ReconMatrixPE−1) -> if
+  still missing and there is **no reverse phase-encoding data** (eddy only, no topup; the readout time does not
+  enter the geometric correction), use the relative value 0.05 and label readout_source "fallback-relative";
+  if there **is** rpe (topup will run), a missing readout time affects the field map scaling, so error out and
+  require it to be supplied. The readout_source field transparently records the source in all cases.
 """
 import argparse
 import json
@@ -28,8 +30,8 @@ def load_json(p):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("dwi_json", help="BIDS DWI 的 .json sidecar")
-    ap.add_argument("--rpe-b0", default=None, help="反相位编码 b0（AP/PA 对），有则做 topup")
+    ap.add_argument("dwi_json", help="BIDS DWI .json sidecar")
+    ap.add_argument("--rpe-b0", default=None, help="reverse phase-encoding b0 (AP/PA pair); if given, topup is run")
     args = ap.parse_args()
 
     meta = load_json(args.dwi_json)
@@ -38,8 +40,8 @@ def main():
     pe = meta.get("PhaseEncodingDirection")
     if not pe:
         sys.stderr.write(
-            "[错误] JSON 缺少 PhaseEncodingDirection —— 相位编码方向决定畸变校正方向，不可猜测。\n"
-            "请提供带该字段的 sidecar，或按核心原则第 1 条向用户确认后手工补齐。\n")
+            "[ERROR] JSON is missing PhaseEncodingDirection - the phase-encoding direction determines the distortion correction direction and must not be guessed.\n"
+            "Provide a sidecar with this field, or fill it in manually after confirming with the user per core principle 1.\n")
         sys.exit(1)
 
     rt = meta.get("TotalReadoutTime")
@@ -55,8 +57,8 @@ def main():
             source = "fallback-relative(0.05, no-topup)"
         else:
             sys.stderr.write(
-                "[错误] 要做 topup 但 JSON 缺少 TotalReadoutTime 且无法估算（缺 EffectiveEchoSpacing/ReconMatrixPE）。\n"
-                "topup 需要读出时间来定场图尺度，请补齐后再跑。\n")
+                "[ERROR] topup is requested but the JSON lacks TotalReadoutTime and it cannot be estimated (missing EffectiveEchoSpacing/ReconMatrixPE).\n"
+                "topup needs the readout time to scale the field map; supply it and rerun.\n")
             sys.exit(1)
 
     out = {"pe_dir": pe, "readout_time": rt, "readout_source": source,

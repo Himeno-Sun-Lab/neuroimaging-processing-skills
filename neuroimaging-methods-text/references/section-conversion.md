@@ -1,15 +1,15 @@
-# 方法学写法：DICOM 转换与 BIDS
+# Methods Writing: DICOM Conversion and BIDS
 
-## 要素（从 dicom-to-nifti 的 conversion_status.tsv 及相关记录取）
-- 转换工具与版本（dcm2niix/dcm2bids）。
-- 数据组织为 BIDS 标准。
-- 去标识化处理（如做了 defacing 需写明）。
-- 样本量、纳入的模态、多少序列因存疑被排除或人工确认。
+## Elements (taken from dicom-to-nifti's conversion_status.tsv and related records)
+- Conversion tool and version (dcm2niix/dcm2bids).
+- Data organized per the BIDS standard.
+- De-identification (if defacing was done, state it).
+- Sample size, modalities included, how many sequences were excluded or manually confirmed as questionable.
 
-## 成段示例（英文，占位处按实际填）
-"DICOM images were converted to NIfTI format using dcm2niix (v<版本>) and organized according to the Brain Imaging Data Structure (BIDS). Protected health information was removed, and structural images were defaced where applicable. Of <N> acquired sessions, <n> were included after quality review."
+## Example paragraph (English; fill placeholders with actual values)
+"DICOM images were converted to NIfTI format using dcm2niix (v<version>) and organized according to the Brain Imaging Data Structure (BIDS). Protected health information was removed, and structural images were defaced where applicable. Of <N> acquired sessions, <n> were included after quality review."
 
-## 易漏项
-- 去标识/defacing 与否是伦理与可复现相关信息，别漏。
-- 因序列存疑而排除的情况应在样本描述里体现（数据来自 status 文件）。
-- 未记录的项标"待补"，不编造。
+## Commonly missed items
+- Whether de-identification/defacing was done is ethics- and reproducibility-relevant information; do not omit it.
+- Exclusions due to questionable sequences should be reflected in the sample description (data from the status file).
+- Mark unrecorded items as "pending"; never fabricate.

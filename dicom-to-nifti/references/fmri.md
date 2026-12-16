@@ -1,29 +1,29 @@
-# fMRI（func）：静息态与任务态转换要点
+# fMRI (func): resting-state and task conversion notes
 
-你的数据同时包含静息态和任务态，两者 BIDS 命名和必需元数据不同。
+Your data contains both resting-state and task scans; the two differ in BIDS naming and required metadata.
 
-## BIDS 命名
-- 静息态：`sub-<label>[_ses-<label>]_task-rest_bold.nii.gz`
-- 任务态：`sub-<label>[_ses-<label>]_task-<任务名>_bold.nii.gz`（任务名用简短小写，如 `task-nback`、`task-faces`）
-- 多次运行用 `run-<index>`；多回波用 `echo-<index>`。
-- **任务态必须配套事件文件**：`sub-..._task-<任务名>_events.tsv`，含 onset、duration、trial_type 列。这是任务态分析的前提，静息态不需要。事件信息通常来自实验刺激程序的日志（E-Prime/PsychoPy 等），不在 DICOM 里——转换后需从实验记录单独整理生成。
+## BIDS naming
+- Resting state: `sub-<label>[_ses-<label>]_task-rest_bold.nii.gz`
+- Task: `sub-<label>[_ses-<label>]_task-<task_name>_bold.nii.gz` (use a short lowercase task name, e.g. `task-nback`, `task-faces`)
+- Use `run-<index>` for multiple runs; `echo-<index>` for multi-echo.
+- **Task scans must be accompanied by an events file**: `sub-..._task-<task_name>_events.tsv`, with onset, duration and trial_type columns. This is a prerequisite for task analysis; resting state does not need it. Event information usually comes from the stimulus program's logs (E-Prime/PsychoPy, etc.) and is not in the DICOM — it must be compiled separately from the experiment records after conversion.
 
-## 转换后必须核对
+## Must check after conversion
 
-### 1. Slice timing（切片时间）
-下游切片时间校正依赖 sidecar 的 `SliceTiming` 数组（每个切片的采集时刻）。dcm2niix 通常能提取，但确认：
-- `SliceTiming` 数组长度与切片数一致
-- 多波段采集时，同一波段内的切片时间相同（见下）
-若 `SliceTiming` 缺失，先尝试从协议的采集顺序（顺序/交错/多波段）手动重建；**若协议信息也拿不到，向用户询问采集顺序，不得假设"常见的交错采集"之类的通用值**，否则切片时间校正会在错误假设下静默进行。
+### 1. Slice timing
+Downstream slice-timing correction depends on the sidecar's `SliceTiming` array (acquisition time of each slice). dcm2niix can usually extract it, but confirm:
+- The length of the `SliceTiming` array matches the number of slices
+- For multiband acquisitions, slices within the same band have identical times (see below)
+If `SliceTiming` is missing, first try to reconstruct it manually from the protocol's acquisition order (sequential/interleaved/multiband); **if the protocol information is also unavailable, ask the user for the acquisition order; never assume a generic value such as "the common interleaved acquisition"**, or slice-timing correction will silently proceed under a wrong assumption.
 
-### 2. 多波段（multiband / SMS）
-现代 fMRI 常用多波段同时采集多个切片。确认 sidecar 中 `MultibandAccelerationFactor`（或等价字段）存在。多波段会改变 `SliceTiming` 的结构（成组同时采集），若下游工具未正确识别多波段因子，切片时间校正会出错。
+### 2. Multiband (SMS)
+Modern fMRI often uses multiband to acquire multiple slices simultaneously. Confirm that `MultibandAccelerationFactor` (or an equivalent field) is present in the sidecar. Multiband changes the structure of `SliceTiming` (groups acquired simultaneously); if the downstream tool does not correctly recognize the multiband factor, slice-timing correction will go wrong.
 
-### 3. TR 与场校正相关字段
-- `RepetitionTime`（TR）：必需，几乎所有下游步骤都用。**缺失时向用户核实协议参数，不得套用某一常见 TR 值（如 2 秒）顶替**。
-- 若采集了反相位编码或 fieldmap 用于畸变校正：`PhaseEncodingDirection`、`TotalReadoutTime` 必须存在，缺失处理原则与 DWI 一致（见同目录下 `dwi.md`：查不到就问，不猜测）。fieldmap 按 BIDS `fmap/` 规范单独组织，并在 sidecar 用 `IntendedFor` 指向对应的 bold 文件。
+### 3. TR and field-correction fields
+- `RepetitionTime` (TR): required, used by almost every downstream step. **When missing, verify the protocol parameters with the user; never substitute a common TR value (e.g. 2 seconds)**.
+- If reversed phase encoding or a fieldmap was acquired for distortion correction: `PhaseEncodingDirection` and `TotalReadoutTime` must be present; handle missing values the same way as for DWI (see `dwi.md` in the same directory: ask if not found, do not guess). Organize fieldmaps separately per the BIDS `fmap/` specification, and point to the corresponding bold files via `IntendedFor` in the sidecar.
 
-## 与下游的衔接
-- `cross-modal-registration` 会把 T1 解剖分区配准到 fMRI 空间（注意 EPI 几何畸变，配准前可能需先做畸变校正）。
-- `fmri-processing` 做运动校正、切片时间校正、配准、平滑、功能连接分析。
-- 静息态与任务态在下游分析路径不同：静息态走功能连接/网络分析，任务态走 GLM 建模（依赖 events.tsv）。转换阶段保证 `task-` 标签和 events.tsv 正确，下游才能正确分流。
+## Integration with downstream
+- `cross-modal-registration` registers the T1 anatomical parcellation to fMRI space (beware of EPI geometric distortion; distortion correction may be needed before registration).
+- `fmri-processing` performs motion correction, slice-timing correction, registration, smoothing and functional connectivity analysis.
+- Resting state and task follow different downstream analysis paths: resting state goes to functional connectivity/network analysis, task goes to GLM modeling (which depends on events.tsv). Only if the conversion stage gets the `task-` label and events.tsv right can downstream route them correctly.

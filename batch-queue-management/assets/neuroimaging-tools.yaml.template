@@ -1,0 +1,52 @@
+# .neuroimaging-tools.yaml — project toolchain configuration (place in the project root)
+#
+# The single shared environment/tool configuration for this neuroimaging skill set. On first run,
+# if this file does not exist or lacks the relevant entries, each skill confirms with the user and
+# writes them here; afterwards all skills and all conversations read it directly without asking again.
+# It is also recommended to point to this file from the project's CLAUDE.md.
+#
+# Below is a template; actual values are filled in during the first-run check according to the user's environment.
+
+# Python environment (critical): use a dedicated conda/mamba environment by default
+# Do not use system python / Homebrew python / FSL's bundled python unless the user explicitly asks
+python:
+  manager: conda            # conda / mamba
+  env_name: neuroimaging    # dedicated environment name (example)
+  env_path: /path/to/conda/envs/neuroimaging     # absolute path of the environment
+  python_executable: /path/to/conda/envs/neuroimaging/bin/python
+  # Explicitly record the interpreters "not to use", to avoid misuse:
+  avoid: [system_python, homebrew_python, fsl_python]
+
+# Neuroimaging tools (executable location + version; version from the actual --version output)
+tools:
+  dcm2niix:    { path: /usr/local/bin/dcm2niix, version: "" }
+  dcm2bids:    { path: "", version: "" }
+  freesurfer:  { home: /path/to/freesurfer, version: "" }   # $FREESURFER_HOME
+  fsl:         { dir: /path/to/fsl, version: "" }            # $FSLDIR
+  ants:        { path: /path/to/ants/bin, version: "" }
+  mrtrix3:     { path: /path/to/mrtrix3/bin, version: "" }
+  fmriprep:    { mode: container, image: "nipreps/fmriprep:<version>", version: "" }  # container mode
+  snakemake:   { path: "", version: "" }
+  petpvc:      { path: "", version: "" }     # if PVC is enabled
+
+# Container runtime (used by fMRIPrep, etc.)
+container:
+  runtime: singularity      # docker / singularity / apptainer
+  bind_paths: []            # paths to mount
+
+# Hardware/resources (written by batch-queue-management after detection or asking the user)
+hardware:
+  backend: local            # local / hpc
+  local:
+    cpu_cores: null
+    mem_gb: null
+    gpu: null               # e.g. nvidia / none
+  hpc:
+    scheduler: slurm
+    partition: ""
+    account: ""
+    max_mem_gb_per_job: null
+    max_concurrent_jobs: null
+
+# Measured per-step resources (fill in after first small-batch calibration; used by batch to set resources)
+step_resources: {}

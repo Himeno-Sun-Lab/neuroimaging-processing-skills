@@ -1,31 +1,31 @@
-# 插值方法总表
+# Interpolation method reference
 
-**核心原则：插值方法由被重采样数据的类型决定，与目标空间（DWI/PET/fMRI/标准空间）无关。** 目标空间只影响用哪种配准（刚性/BBR/非线性，见 SKILL.md"工具分工"表），不影响插值方法的选择。下表按数据类型列出对应的正确插值方法，适用于任意目标空间。
+**Core principle: the interpolation method is determined by the type of data being resampled, independent of the target space (DWI/PET/fMRI/standard space).** The target space only affects which kind of registration is used (rigid/BBR/nonlinear, see the "Tool assignment" table in SKILL.md), not the choice of interpolation method. The table below lists the correct interpolation method for each data type and applies to any target space.
 
-## 对照表
+## Reference table
 
-| 数据类型 | 典型例子 | 正确插值 | ANTs 参数 | FSL 参数 | 错误插值会导致什么 |
+| Data type | Typical examples | Correct interpolation | ANTs parameter | FSL parameter | Consequence of wrong interpolation |
 |---|---|---|---|---|---|
-| 离散标签图 | 分区/parcellation、分割图（`aparc+aseg`、传播后的 ROI mask） | 最近邻 Nearest Neighbor | `--interpolation NearestNeighbor` | `-interp nearestneighbour` | 边界出现不存在的中间标签值，ROI 定义被破坏 |
-| 二值 mask | 脑组织 mask、单个 ROI 的 0/1 掩膜 | 最近邻（默认）；见下方"二值 mask 的特殊情况" | `NearestNeighbor`；多标签场景可用 `MultiLabel` | `nearestneighbour` | 边界出现 0.3、0.7 这类非二值的中间值，需要额外二值化步骤 |
-| 连续强度图 | T1 原图、mean b0、mean BOLD（用于 QC 叠加或直接作为分析输入） | 线性 Linear（trilinear）或三次样条 BSpline | `Linear` 或 `BSpline` | `trilinear` 或 `spline` | 最近邻会产生阶梯状伪影；灰度连续性被破坏，视觉和定量都受影响 |
-| 组织概率图 | 灰质/白质/CSF 概率图 | 线性或 BSpline，**重采样后需重新归一化**（使同一体素各类别概率和为 1） | `Linear`/`BSpline` + 后处理归一化 | `trilinear`/`spline` + 后处理归一化 | 不归一化会导致概率和不为 1，下游基于概率的分割/PVC 计算出错 |
-| PET 定量图 | 已计算好的 SUVR 图（连续但是定量结果，非原始强度） | 线性，避免 BSpline | `Linear` | `trilinear` | BSpline 的过冲效应会在边界产生超出实际范围的数值，影响定量准确性 |
-| 变形场本身（displacement field） | ANTs 的 warp field | 由配准工具自动处理，一般不需要手动指定插值 | 不适用（warp 场不是"重采样对象"，是变换本身） | 同左 | 不适用 |
+| Discrete label map | Parcellation, segmentation maps (`aparc+aseg`, propagated ROI masks) | Nearest Neighbor | `--interpolation NearestNeighbor` | `-interp nearestneighbour` | Non-existent intermediate label values appear at boundaries, breaking the ROI definitions |
+| Binary mask | Brain tissue mask, 0/1 mask of a single ROI | Nearest neighbour (default); see "Binary mask special case" below | `NearestNeighbor`; `MultiLabel` can be used for multi-label cases | `nearestneighbour` | Non-binary intermediate values such as 0.3, 0.7 appear at boundaries, requiring an extra binarization step |
+| Continuous intensity map | Original T1, mean b0, mean BOLD (for QC overlays or as direct analysis input) | Linear (trilinear) or cubic spline BSpline | `Linear` or `BSpline` | `trilinear` or `spline` | Nearest neighbour produces staircase artifacts; intensity continuity is broken, affecting both visual and quantitative results |
+| Tissue probability map | Gray matter/white matter/CSF probability maps | Linear or BSpline, **renormalize after resampling** (so the class probabilities in each voxel sum to 1) | `Linear`/`BSpline` + post-hoc normalization | `trilinear`/`spline` + post-hoc normalization | Without normalization, probabilities do not sum to 1, and downstream probability-based segmentation/PVC computations go wrong |
+| PET quantitative map | Computed SUVR maps (continuous but quantitative results, not raw intensity) | Linear, avoid BSpline | `Linear` | `trilinear` | BSpline overshoot produces values beyond the actual range at boundaries, affecting quantitative accuracy |
+| The deformation field itself (displacement field) | ANTs warp field | Handled automatically by the registration tool; usually no need to specify interpolation manually | Not applicable (the warp field is not a "resampling target"; it is the transform itself) | Same as left | Not applicable |
 
-## 二值 mask 的特殊情况
+## Binary mask special case
 
-单个 ROI 的二值 mask（比如只提取"左侧海马"这一个结构做成 0/1 mask）理论上和离散标签图一样该用最近邻，但如果下游分析需要**平滑的 ROI 边界**（比如做体积渲染或某些统计方法要求边界连续），有时会故意用线性插值+设定阈值（如 >0.5 视为该体素属于 ROI）来获得更平滑的边界，代价是引入了一次插值+二值化，边界位置会有亚体素级别的偏移。
+A binary mask of a single ROI (e.g. a 0/1 mask extracting only the "left hippocampus") should in theory use nearest neighbour just like a discrete label map. However, if downstream analysis needs **smooth ROI boundaries** (e.g. for volume rendering or certain statistical methods requiring continuous boundaries), linear interpolation plus a threshold (e.g. >0.5 counts the voxel as belonging to the ROI) is sometimes used deliberately to obtain smoother boundaries, at the cost of introducing one interpolation + binarization, which shifts boundary positions at the sub-voxel level.
 
-**这是否可接受属于分析选择，不是本 skill 能替用户决定的默认行为**——按 SKILL.md 核心原则第 1 条（参数缺失询问原则的延伸），若下游 skill 或用户没有明确要求平滑边界，默认用最近邻；需要平滑边界时，向用户确认这个权衡可接受，并在日志/输出说明里注明用了"线性插值+阈值"而非标准最近邻。
+**Whether this is acceptable is an analysis choice, not a default this skill can decide for the user** - per SKILL.md core principle 1 (an extension of the missing-parameter principle), if neither the downstream skill nor the user explicitly asks for smooth boundaries, use nearest neighbour by default; when smooth boundaries are needed, confirm with the user that this trade-off is acceptable, and state in the log/output notes that "linear interpolation + threshold" was used instead of standard nearest neighbour.
 
-## 多标签图的 ANTs MultiLabel 插值（可选，了解即可）
+## ANTs MultiLabel interpolation for multi-label maps (optional, for reference)
 
-ANTs 提供 `--interpolation MultiLabel` 选项，原理是对每个标签值分别做高斯平滑再取每个体素上概率最高的标签，比朴素最近邻在标签边界处更少锯齿、也不产生非法中间值。是否使用这个选项属于精细优化，不是必须——默认最近邻已经满足"不产生非法值"的正确性要求，`MultiLabel` 是锦上添花的边界平滑选项，效果因数据而异，使用前建议先用最近邻跑通并 QC 通过，有余力再对比 `MultiLabel` 是否有明显改善，不要一开始就默认用更复杂的选项。
+ANTs offers the `--interpolation MultiLabel` option, which Gaussian-smooths each label value separately and then takes the most probable label at each voxel; compared with plain nearest neighbour it produces fewer jagged edges at label boundaries and no illegal intermediate values. Whether to use it is a fine-tuning matter, not a requirement - the default nearest neighbour already satisfies the correctness requirement of "no illegal values", and `MultiLabel` is a nice-to-have boundary-smoothing option whose effect varies with the data. Before using it, first get nearest neighbour working and passing QC; only then, if time permits, compare whether `MultiLabel` brings a clear improvement. Do not default to the more complex option from the start.
 
-## 检查清单（重采样任何数据前过一遍）
+## Checklist (go through it before resampling any data)
 
-1. 这是离散标签、二值 mask、连续强度图，还是概率图？—— 决定插值方法，与目标空间无关。
-2. 用的工具（ANTs/FSL）参数名对不对？两个工具的默认插值都不是最近邻，**必须显式指定**，不要依赖工具默认值。
-3. 是否是概率图？——重采样后要不要归一化。
-4. 是否要故意用线性+阈值来平滑离散数据的边界？——这属于需要用户确认的分析选择，不是默认行为。
+1. Is this a discrete label map, a binary mask, a continuous intensity map, or a probability map? - This determines the interpolation method, independent of the target space.
+2. Are the parameter names correct for the tool in use (ANTs/FSL)? Neither tool defaults to nearest neighbour; **it must be specified explicitly** - do not rely on tool defaults.
+3. Is it a probability map? - Does it need normalization after resampling?
+4. Is linear + threshold being used deliberately to smooth the boundaries of discrete data? - This is an analysis choice requiring user confirmation, not default behaviour.

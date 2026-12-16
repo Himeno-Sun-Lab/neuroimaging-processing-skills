@@ -1,0 +1,88 @@
+# Snakefile template (skeleton; fill in actual paths/commands)
+#
+# This is the skeleton of the pipeline orchestration, demonstrating three key things:
+#   1. Expressing cross-skill order through file dependencies (including the round trip between DWI/PET and registration);
+#   2. The actual command for each step is defined by the corresponding processing skill; here it is only a placeholder call;
+#   3. Status gates and sentinel completion markers (in support of checkpoint resume).
+# For concrete commands, reference each processing skill's SKILL.md; do not hard-code implementation details here.
+
+configfile: "config/config.yaml"   # contains the subjects list, atlas, resources, paths, etc.
+
+SUBJECTS = config["subjects"]       # e.g. ["sub-001", "sub-002", ...]
+ATLAS    = config["atlas"]          # same atlas label for structure-function comparison
+
+BIDS   = config["bids_root"]
+DERIV  = f"{BIDS}/derivatives"
+
+# ---- Final targets: all subjects complete DWI connectivity, PET quantification, fMRI connectivity ----
+rule all:
+    input:
+        expand(f"{DERIV}/dwi-processing/{{sub}}/dwi/{{sub}}_desc-{ATLAS}_connectome.tsv", sub=SUBJECTS),
+        expand(f"{DERIV}/pet-processing/{{sub}}/pet/{{sub}}_desc-{ATLAS}_suvr.tsv", sub=SUBJECTS),
+        expand(f"{DERIV}/fmri-processing/{{sub}}/func/{{sub}}_task-rest_desc-{ATLAS}_connectome.tsv", sub=SUBJECTS),
+
+# ---- dicom-to-nifti ----
+rule dicom_to_nifti:
+    output: f"{DERIV}/dicom-to-nifti/{{sub}}/anat/{{sub}}_T1w.nii.gz"   # one representative output
+    # command: see the dicom-to-nifti skill
+    shell: "echo 'Invoke the conversion step of the dicom-to-nifti skill'"
+
+# ---- t1-t2 structural processing (reused by registration and fMRIPrep) ----
+rule structural:
+    input:  rules.dicom_to_nifti.output
+    output: f"{DERIV}/t1-t2-structural-processing/{{sub}}/anat/{{sub}}_desc-aparcaseg_dseg.nii.gz"
+    shell: "echo 'Invoke the t1-t2-structural-processing skill'"
+
+# ---- DWI stage 1: preprocessing, outputs mean b0 (prerequisite of registration) ----
+rule dwi_preproc:
+    input:  f"{DERIV}/dicom-to-nifti/{{sub}}/dwi/{{sub}}_dwi.nii.gz"
+    output: f"{DERIV}/dwi-processing/{{sub}}/dwi/{{sub}}_space-dwi_desc-meanb0_dwi.nii.gz"
+    shell: "echo 'Invoke dwi-processing stage 1'"
+
+# ---- PET stage 1: preprocessing, outputs reference image (prerequisite of registration) ----
+rule pet_preproc:
+    input:  f"{DERIV}/dicom-to-nifti/{{sub}}/pet/{{sub}}_pet.nii.gz"   # trc- omitted
+    output: f"{DERIV}/pet-processing/{{sub}}/pet/{{sub}}_desc-ref_pet.nii.gz"
+    shell: "echo 'Invoke pet-processing stage 1'"
+
+# ---- Registration: depends on structural parcellation + DWI/PET preprocessed reference images (the hub of the round trip) ----
+rule registration:
+    input:
+        dseg   = rules.structural.output,
+        dwi_b0 = rules.dwi_preproc.output,
+        pet_ref= rules.pet_preproc.output,
+    output:
+        dwi_dseg = f"{DERIV}/cross-modal-registration/{{sub}}/dwi/{{sub}}_space-dwi_desc-{ATLAS}_dseg.nii.gz",
+        pet_dseg = f"{DERIV}/cross-modal-registration/{{sub}}/pet/{{sub}}_space-pet_desc-{ATLAS}_dseg.nii.gz",
+    shell: "echo 'Invoke cross-modal-registration; write final outputs only if QC passes'"
+
+# ---- DWI stage 2: connectivity (depends on the space-dwi parcellation produced by registration) ----
+rule dwi_connectome:
+    input:
+        dwi   = rules.dwi_preproc.output,
+        dseg  = rules.registration.output.dwi_dseg,
+    output: f"{DERIV}/dwi-processing/{{sub}}/dwi/{{sub}}_desc-{ATLAS}_connectome.tsv"
+    shell: "echo 'Invoke dwi-processing stage 2'"
+
+# ---- PET stage 2: quantification (depends on the space-pet parcellation produced by registration) ----
+rule pet_quant:
+    input:
+        pet   = rules.pet_preproc.output,
+        dseg  = rules.registration.output.pet_dseg,
+    output: f"{DERIV}/pet-processing/{{sub}}/pet/{{sub}}_desc-{ATLAS}_suvr.tsv"
+    shell: "echo 'Invoke pet-processing stage 2'"
+
+# ---- fMRI: fMRIPrep reuses FreeSurfer; functional connectivity uses a standard atlas in MNI (branch, independent of registration) ----
+rule fmri_connectome:
+    input:
+        fs = rules.structural.output,   # reuse FreeSurfer
+        bold = f"{DERIV}/dicom-to-nifti/{{sub}}/func/{{sub}}_task-rest_bold.nii.gz",
+    output: f"{DERIV}/fmri-processing/{{sub}}/func/{{sub}}_task-rest_desc-{ATLAS}_connectome.tsv"
+    shell: "echo 'Invoke fmri-processing (fMRIPrep + Nilearn)'"
+
+# Notes:
+# - In a real implementation, each rule's shell/script invokes the corresponding processing skill's step and,
+#   upon successful completion, updates that skill's *_status.tsv to done (failed on failure).
+# - Before a downstream rule runs, it should verify that the upstream status is done (QC gate, see references/qc-gating.md);
+#   if not done, skip that subject and add it to the manual-handling list, rather than aborting the whole batch.
+# - For HPC execution, declare resources (mem_mb/runtime/threads) for each rule; see references/backends.md.

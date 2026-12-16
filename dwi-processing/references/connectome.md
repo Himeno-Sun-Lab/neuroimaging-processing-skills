@@ -1,12 +1,29 @@
-# 结构连接矩阵（connectome）
+# Structural Connectivity Matrix (connectome)
 
-用 `cross-modal-registration` 传播到 DWI 空间的分区作为节点，把 tractogram 汇总成节点×节点的连接矩阵。
+Use the parcellation propagated into DWI space by `cross-modal-registration` as nodes and summarize the tractogram into a node x node connectivity matrix.
 
-## 前提
-- 已有预处理后的 tractogram（`tracks.tck`）和 SIFT2 权重（见 `tractography.md`）。
-- 已有 `space-dwi_desc-<atlas>_dseg.nii.gz`（由 `cross-modal-registration` 产出，读其数据文件即可）。**分区已在 DWI 空间，本 skill 不再重采样它**——它由配准用最近邻传播而来，直接作节点用。
+## Prerequisites
+- A preprocessed tractogram (`tracks.tck`) and SIFT2 weights are available (see `tractography.md`).
+- `space-dwi_desc-<atlas>_dseg.nii.gz` is available (produced by `cross-modal-registration`; just read its data file). **The parcellation is already in DWI space; this skill does not resample it again** - it was propagated by registration with nearest neighbor and is used directly as nodes.
 
-## 构建
+## Node labels must be consecutive integers (labelconvert)
+
+`tck2connectome` uses the parcellation image's **integer label values** as row/column indices. Native FreeSurfer `aparc+aseg` labels are **non-consecutive** (cortical regions at 1000-2035, subcortical ones scattered at 8/47, etc.); feeding them in directly yields a **huge sparse matrix** whose dimension equals the largest label value and which is mostly empty, rather than an N x N atlas connectome. Therefore, before building the connectome you **must first run `labelconvert`** to map native labels to consecutive node numbers (1..N):
+
+```bash
+labelconvert <space-dwi_aparcaseg_dseg> <FreeSurferColorLUT.txt> \
+  <mrtrix .../labelconvert/fs_default.txt> <space-dwi_desc-<atlas>_nodes.nii.gz>
+```
+
+- `fs_default.txt` (shipped with MRtrix) defines the DK-84 node scheme (68 cortical + subcortical/cerebellum); the output labels are 1..84. Because propagation uses nearest neighbor, native labels are preserved in DWI space, so labelconvert can be applied directly to the propagated dseg.
+- **De-alias the node label table**: when generating a "node number <-> brain region" lookup table from `fs_default.txt`, note that it contains alias duplicate rows for the same node (e.g., thalamus: `Left-Thalamus` and `Left-Thalamus-Proper` share one node number); deduplicate by node number, otherwise the node count will be inflated.
+- This labelconvert normalization is the responsibility of `cross-modal-registration`/connectome preparation; deliver the node lookup table together with the connectivity matrix (otherwise row/column identities cannot be matched).
+
+### ⚠ Inconsistent column counts in FreeSurferColorLUT crash labelconvert
+
+In newer FreeSurfer (e.g., 8.x), `FreeSurferColorLUT.txt` contains **data rows with inconsistent column counts** (a few rows have 7 columns instead of the standard 6, e.g., `819 Left-HypoThal-noMB 0 80 0 0 2`). MRtrix `labelconvert` requires all data rows to have the same number of columns and aborts with `Inconsistent number of columns in LUT file` when it encounters one. Fix: make a **sanitized copy** (keep only the first 6 columns `index name R G B A` in data rows; leave comments/blank lines as is) and point `labelconvert` at the sanitized copy. The same LUT is also used by `5ttgen freesurfer`, which must likewise be pointed at the sanitized copy with `-lut` (see `tractography.md`). Per the "Tool availability and local documentation" principle: when it crashes, first use the error message to locate the specific row; do not guess.
+
+## Construction
 
 ```bash
 tck2connectome <tracks.tck> <space-dwi_desc-<atlas>_dseg.nii.gz> <connectome.csv> \
@@ -14,18 +31,18 @@ tck2connectome <tracks.tck> <space-dwi_desc-<atlas>_dseg.nii.gz> <connectome.csv
   -symmetric -zero_diagonal \
   -out_assignments <assignments.txt>
 ```
-- `-tck_weights_in`：用 SIFT2 权重，使边权重反映 SIFT2 校正后的连接密度，而非原始 streamline 计数。
-- `-symmetric -zero_diagonal`：结构连接通常对称、无自连接。
-- 边权重可选多种定义（SIFT2 加权计数、平均长度、按节点体积归一化等），选哪种取决于后续分析目的，向用户确认，不默认一种就交付；所选定义记入 `meta.json`。
+- `-tck_weights_in`: use the SIFT2 weights so that edge weights reflect SIFT2-corrected connection density rather than raw streamline counts.
+- `-symmetric -zero_diagonal`: structural connectivity is usually symmetric with no self-connections.
+- Edge weights can be defined in several ways (SIFT2-weighted count, mean length, normalized by node volume, etc.); which one to use depends on the purpose of the downstream analysis. Confirm with the user rather than delivering a single default; record the chosen definition in `meta.json`.
 
-## 节点定义的一致性
-- 连接矩阵的行列顺序对应分区标签的整数顺序，需与 `_dseg.tsv`（`t1-t2-structural-processing` 产出、随分区传递）的标签-脑区对照一致，否则节点身份会错位。交付连接矩阵时一并附上或引用对应的节点标签表。
-- 若某些节点因病变被 `t1-t2-structural-processing` 标记为不可靠（见其 lesion 处理），这些节点对应的连接需在结果中标注，供下游分析排除或谨慎解读——不可靠标记要一路带到连接矩阵这一层。
+## Node definition consistency
+- The row/column order of the connectivity matrix corresponds to the integer order of the parcellation labels and must match the label-to-region mapping in `_dseg.tsv` (produced by `t1-t2-structural-processing` and passed along with the parcellation); otherwise node identities will be misaligned. When delivering the connectivity matrix, attach or reference the corresponding node label table.
+- If some nodes were flagged as unreliable by `t1-t2-structural-processing` due to lesions (see its lesion handling), the connections of those nodes must be annotated in the results so that downstream analyses can exclude them or interpret them with caution - the unreliability flags must be carried all the way to the connectivity matrix level.
 
 ## QC
-- 检查连接矩阵有无异常全空行/列：某节点完全无连接，常提示该分区在 DWI 空间未被 tractogram 覆盖（配准错位、分区落在信号缺失区、或该节点体素太少）。
-- 与预期的对称性、稀疏度对比，离群值排查。
-- QC 结果记入 `dwi_status.tsv`。
+- Check the connectivity matrix for abnormal fully empty rows/columns: a node with no connections at all usually indicates that the parcel is not covered by the tractogram in DWI space (registration misalignment, parcel lying in a signal dropout region, or too few voxels in the node).
+- Compare against the expected symmetry and sparsity, and investigate outliers.
+- Record QC results in `dwi_status.tsv`.
 
-## 输出
-连接矩阵存为 `sub-..._desc-<atlas>_connectome.tsv`，`desc-<atlas>` 与配准/分区用的图谱标签一致。生成参数（边权重定义、streamline 数、SIFT2 设置、图谱）记入配套 `meta.json`，供 `neuroimaging-methods-text` 生成方法学描述。
+## Outputs
+Save the connectivity matrix as `sub-..._desc-<atlas>_connectome.tsv`, with `desc-<atlas>` matching the atlas label used for registration/parcellation. Record the generation parameters (edge weight definition, streamline count, SIFT2 settings, atlas) in the accompanying `meta.json`, for `neuroimaging-methods-text` to generate the methods description.

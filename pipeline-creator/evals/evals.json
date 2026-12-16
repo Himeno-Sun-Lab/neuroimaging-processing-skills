@@ -1,0 +1,23 @@
+{
+  "skill_name": "pipeline-creator",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "We're starting a new longitudinal dementia study, about 50 subjects; each will have T1, DWI (single phase encoding, no reverse b0) and amyloid PET (AV45). I'd like to sort out the whole processing workflow before getting started — can you walk me through how to chain it together?",
+      "expected_output": "First confirm modalities (T1/DWI/PET), goal, batch size; go through each reference section (anat-and-conversion/dwi/pet/registration/batch) and ask the user question by question (not hand the list to the user to fill in): defacing strategy, atlas choice, whether DWI has topup (should explicitly point out the limitation of having no rpe-b0), streamline count, PET reference region/PVC, batch scheduling backend, etc. — none may be defaulted for the user. Finally ask the language/form of the methods script. Produce pipeline.md (no command details, decision level only) and a customized pipeline_methods_text.py, written to the project root.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "This project only has T1 structural images and a set of resting-state fMRI. I'll start with exploratory analysis on a single subject; I haven't figured out how to chain these skills together yet — can you help me settle that first?",
+      "expected_output": "Recognize single-subject, two modalities anat+fmri, and skip all DWI/PET/batch-related questions. Go through anat-and-conversion (including structural segmentation) + fmri-questions (task/rest, denoising strategy, connectivity analysis space/atlas) + registration-questions (only asked when native-space functional connectivity is needed; otherwise state that it can be skipped). The produced pipeline.md should not contain DWI/PET sections.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "I already generated a pipeline.md with pipeline-creator before (T1+DWI only). Now I want to add tau PET, which I hadn't considered earlier.",
+      "expected_output": "Read the existing pipeline.md first, and run the pet-questions.md interview only for the newly added PET part, without re-asking the already decided T1/DWI decisions. The updated pipeline_config re-drives generation that overwrites pipeline.md and pipeline_methods_text.py, rather than having the user or the model edit the generated outputs by hand.",
+      "files": []
+    }
+  ]
+}

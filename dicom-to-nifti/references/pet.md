@@ -1,31 +1,43 @@
-# PET（pet）：转换要点与多示踪剂处理
+# PET (pet): conversion notes and multi-tracer handling
 
-PET 的 BIDS 规范（BIDS-PET）纳入标准较晚，字段要求比 MR 更严格，尤其是示踪剂和放射性相关信息。
+The BIDS specification for PET (BIDS-PET) was incorporated into the standard relatively late, and its field requirements are stricter than for MR, especially for tracer and radioactivity information.
 
-## BIDS 命名
+## BIDS naming
 - `sub-<label>[_ses-<label>]_trc-<tracer>_pet.nii.gz`
-- `trc-<tracer>` 实体标识示踪剂，**使用化合物全称**，且整个数据集内保持统一一致。注意：BIDS 实体 label 只允许字母数字，化合物名内**不加连字符**。
-  - tau 类（flortaucipir / AV1451）：`trc-tau18FAV1451`
-  - amyloid 类（florbetapir / AV45）：`trc-beta18FAV45`；PIB：`trc-beta11CPIB`
-  - FDG（若有）：`trc-18FFDG`
-- 命名前缀语义：amyloid 用 `beta`（amyloid-beta），tau 用 `tau`，便于下游一眼区分病理蛋白类型，后接放射性核素+化合物代号。
-- 下游按此 `trc-` 标签区分 tau vs amyloid 分析。建议在 dcm2bids 配置里用 header 的示踪剂信息（`Radiopharmaceutical` 标签，`(0018,0031)`）自动映射，而非依赖序列名。
+- The `trc-<tracer>` entity identifies the tracer; **use the full compound name**, kept uniform and consistent across the entire dataset. Note: BIDS entity labels allow only alphanumerics, so **do not add hyphens** within the compound name.
+  - tau class (flortaucipir / AV1451): `trc-tau18FAV1451`
+  - amyloid class (florbetapir / AV45): `trc-beta18FAV45`; PIB: `trc-beta11CPIB`
+  - FDG (if any): `trc-18FFDG`
+- Prefix semantics: amyloid uses `beta` (amyloid-beta), tau uses `tau`, so downstream can tell the pathological protein type at a glance, followed by radionuclide + compound code.
+- Downstream distinguishes tau vs amyloid analyses by this `trc-` label. In the dcm2bids configuration, map it automatically from the tracer information in the header (the `Radiopharmaceutical` tag, `(0018,0031)`), rather than relying on the sequence name.
 
-## 转换后必须核对
+## Tracer/modality identification: do not trust folder/sequence names; adjudicate by a trust ladder
 
-### 1. 衰变校正（decay correction）
-放射性示踪剂随时间衰变，强度值是否已做衰变校正直接影响 SUVR 定量。确认 sidecar 中 `ImageDecayCorrected` 与 `ImageDecayCorrectionTime` 存在且正确。若原始数据未校正而下游假设已校正，SUVR 会系统性偏差。
+**Folder names and sequence names often do not match the actual tracer/modality** (manual naming during download/archiving is error-prone): in practice, directories named with `AV45`/`FBB`/`Tau` have been found to actually contain FDG, and ones named `Tau` have turned out to be amyloid. Always identify by header/metadata, not by directory name. Evidence, from least to most trustworthy:
 
-### 2. 帧时间信息（frame timing）
-动态 PET（多帧）需要每帧的时间信息用于建模或加窗求和。BIDS-PET 要求 sidecar 提供 `FrameTimesStart` 与 `FrameDuration`。这些常藏在 DICOM 私有标签，dcm2niix 默认可能提取不全——转换后务必核对帧数与时间数组长度一致。静态扫描（单帧 SUVR）此项要求较松，但仍建议记录采集窗口。
+1. **Folder name / sequence name (SeriesDescription)** — least trustworthy; use only as a clue.
+2. **DICOM free-text field** (`Radiopharmaceutical (0018,0031)`) — can be mistyped by the site; more trustworthy than directory names but not the final word.
+3. **DICOM structured code sequence** (`RadiopharmaceuticalCodeSequence`) — usually more reliable than free text, but **can also be mis-mapped by the site** (an early dynamic block has been seen coded as Florbetapir while actually being Florbetaben).
+4. **Authoritative metadata/manifest shipped with the dataset** — highest. Its form varies by archive: LONI **IDA** `idaSearch_*.csv`/collection manifests (ADNI, PPMI, etc.), **BIDS** `participants.tsv`/`*_scans.tsv`/sidecars, **NDA** image03, XNAT catalogs, etc. When an accompanying manifest exists, it is the final arbiter.
+5. **Cross-validation with physical acquisition parameters** — independent evidence that corroborates the above: injected dose and acquisition window are a **tracer fingerprint** (florbetapir/AV45 ≈370 MBq, 50–60 min post-injection; florbetaben/FBB ≈300 MBq, 90–110 min; tau flortaucipir/AV1451 ≈75–105 min). Note that `FrameReferenceTime` is a **time relative to the series**; the true "time post-injection" must be computed as `AcquisitionTime − RadiopharmaceuticalStartTime`. A single injection (same injection time + dose) cannot involve two tracers — use this to identify which block is mislabeled.
 
-### 3. 放射性与注射信息
-BIDS-PET 要求（用于定量与方法学描述）：`TracerName`、`TracerRadionuclide`、`InjectedRadioactivity`、`InjectedMass`、`MolarActivity`、`InjectionStart`。这些多来自扫描记录或 DICOM 剂量标签。**查不到时向用户索取扫描单/PACS 记录中的原始值，或在 sidecar/日志中标记缺失；不得用同类示踪剂的"行业典型剂量"等固定值顶替**——`InjectedRadioactivity` 等字段直接影响 SUVR 定量计算，填错值比留空更危险，因为错误会被当作真实数据一路传到分析结果。
+**On conflict**: do not guess, and do not silently trust any one layer; escalate to a higher layer for adjudication (especially the dataset's accompanying manifest) + corroborate with physical parameters, and record the basis for the decision in the log/sidecar. When the dataset has **no** accompanying manifest, fall back to cross-checking the DICOM header + physical parameters; if it still cannot be confirmed, mark it `needs_review` and hand it to the user — never contaminate downstream with a possibly wrong label (the tracer is a statistical covariate; a wrong label makes results look normal while actually being wrong).
 
-## 与下游的衔接
-- `cross-modal-registration` 会把 T1 解剖分区配准到 PET 空间，用于提取各脑区示踪剂摄取。
-- `pet-processing` 计算 SUVR 时，**参考区因示踪剂而异**：amyloid 常用小脑灰质，tau 常用小脑灰质或脑桥/白质参考——这是领域内公认惯例，`pet-processing` 可作为默认参考起点，但仍需向用户确认所用参考区是否符合其研究协议，不应不加说明地固定使用某一种；这一步属于 `pet-processing` 的分析逻辑，但转换阶段要保证 `trc-` 标签准确，否则下游会选错参考区。
-- 多示踪剂同一被试：确保 tau 和 amyloid 扫描的 `trc-` 与（如适用）`ses-` 正确区分，不要混淆。
+## Must check after conversion
 
-## 去标识化注意
-PET 常与 CT（衰减校正用）一同采集，CT 若含头部可重建面部，去标识时一并考虑（见同目录下 `anat.md` 的 defacing 讨论）。
+### 1. Decay correction
+Radioactive tracers decay over time, and whether intensity values are decay-corrected directly affects SUVR quantification. Confirm that `ImageDecayCorrected` and `ImageDecayCorrectionTime` are present and correct in the sidecar. If the raw data is uncorrected but downstream assumes it is corrected, SUVR will be systematically biased.
+
+### 2. Frame timing
+Dynamic PET (multi-frame) needs per-frame timing information for modeling or windowed summation. BIDS-PET requires the sidecar to provide `FrameTimesStart` and `FrameDuration`. These are often hidden in DICOM private tags, and dcm2niix may not extract them fully by default — after conversion, always check that the number of frames matches the length of the timing arrays. For static scans (single-frame SUVR) this requirement is looser, but recording the acquisition window is still recommended.
+
+### 3. Radioactivity and injection information
+BIDS-PET requires (for quantification and methods description): `TracerName`, `TracerRadionuclide`, `InjectedRadioactivity`, `InjectedMass`, `MolarActivity`, `InjectionStart`. These mostly come from scan records or DICOM dose tags. **If they cannot be found, ask the user for the original values from the scan sheet/PACS record, or mark them as missing in the sidecar/log; never substitute fixed values such as an "industry-typical dose" for the same class of tracer** — fields like `InjectedRadioactivity` directly affect SUVR computation, and a wrong value is more dangerous than an empty one, because the error is carried as real data all the way into the analysis results.
+
+## Integration with downstream
+- `cross-modal-registration` registers the T1 anatomical parcellation to PET space for extracting regional tracer uptake.
+- When `pet-processing` computes SUVR, **the reference region depends on the tracer**: amyloid commonly uses cerebellar gray matter; tau commonly uses cerebellar gray matter or a pons/white-matter reference — these are widely accepted conventions in the field, and `pet-processing` may use them as a default starting point, but must still confirm with the user that the chosen reference region fits their study protocol, rather than fixing one without explanation. This step belongs to `pet-processing`'s analysis logic, but the conversion stage must ensure the `trc-` label is accurate, otherwise downstream will choose the wrong reference region.
+- Multiple tracers for the same subject: make sure tau and amyloid scans are correctly distinguished by `trc-` and (if applicable) `ses-`; do not mix them up.
+
+## De-identification notes
+PET is often acquired together with CT (for attenuation correction); if the CT covers the head the face can be reconstructed, so include it in de-identification (see the defacing discussion in `anat.md` in the same directory).

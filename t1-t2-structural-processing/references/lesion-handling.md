@@ -1,47 +1,47 @@
-# 病变与皮层发育畸形的处理
+# Handling lesions and malformations of cortical development
 
-FreeSurfer 的图谱先验基于健康脑构建，遇到病变（肿瘤、卒中灶、白质高信号）或皮层发育畸形（多小脑回、灰质异位、局灶皮层发育不良等）时，会把不认识的异常组织强行套到最接近的正常标签上，或让皮层重建在该区域失败。这类错误**不会报错**，必须靠 QC 主动发现。
+FreeSurfer's atlas priors are built from healthy brains. When it encounters lesions (tumors, stroke lesions, white matter hyperintensities) or malformations of cortical development (polymicrogyria, gray matter heterotopia, focal cortical dysplasia, etc.), it force-fits the unrecognized abnormal tissue to the closest normal label, or the cortical reconstruction fails in that region. These errors **raise no error messages** and must be actively found through QC.
 
-## 常见失败模式
+## Common failure modes
 
-- **病变被误分类**：肿瘤/卒中灶被 aseg 标成某个正常皮层下结构或白质，体积和位置都错。
-- **皮层表面跑飞**：pial/white 表面在病变或畸形区偏离真实灰白质边界，可能塌陷进病变，或膨出到脑外。
-- **白质分割包含病变**：wm.mgz 把病变错当成白质或反之，导致后续表面重建整体偏移。
-- **拓扑修复失灵**：畸形区（如多小脑回的异常脑回褶皱）违反 FreeSurfer 假设的皮层拓扑，拓扑修复可能强行"抹平"真实的异常结构，或在别处引入错误。
-- **占位效应导致的整体变形**：大病变推挤周围结构，即使病变本身区域被排除，邻近脑区的分割也可能因解剖移位而不准。
+- **Lesion misclassified**: a tumor/stroke lesion is labeled by aseg as some normal subcortical structure or white matter, with both volume and location wrong.
+- **Cortical surface runs off**: the pial/white surface deviates from the true gray/white boundary in the lesion or malformation region, possibly collapsing into the lesion or bulging outside the brain.
+- **White matter segmentation includes the lesion**: wm.mgz mistakes the lesion for white matter or vice versa, shifting the subsequent surface reconstruction as a whole.
+- **Topology correction fails**: malformed regions (e.g. the abnormal gyral folding of polymicrogyria) violate the cortical topology assumed by FreeSurfer; topology correction may forcibly "smooth out" real abnormal structure, or introduce errors elsewhere.
+- **Global deformation from mass effect**: a large lesion pushes surrounding structures; even if the lesion region itself is excluded, the segmentation of neighboring regions may be inaccurate due to anatomical displacement.
 
-## 处理手段（按可修复程度）
+## Remedies (by fixability)
 
-### 可通过人工编辑修复的情况
-- **control points**：当白质因信号不均被欠分割（表面内陷）时，在被漏掉的白质处加 control points，重跑 `-autorecon2-cp` 及之后阶段。
-- **wm.mgz 编辑**：手动补上或删除被错分的白质体素，重跑相应阶段。
-- **brainmask 编辑**：脑提取把病变旁的脑组织切掉、或把非脑组织留下时，编辑 brainmask 后重跑。
-- 编辑后**必须重新 QC**，确认修复没有引入新问题。
+### Cases fixable by manual editing
+- **control points**: when white matter is under-segmented due to intensity inhomogeneity (surface dents inward), add control points in the missed white matter and rerun `-autorecon2-cp` and subsequent stages.
+- **wm.mgz edits**: manually add or remove misclassified white matter voxels and rerun the corresponding stages.
+- **brainmask edits**: when brain extraction cuts off brain tissue next to a lesion or retains non-brain tissue, edit the brainmask and rerun.
+- After editing, **QC must be redone** to confirm the fix introduced no new problems.
 
-### 无法可靠修复的情况
-当病变/畸形区域的解剖已经严重破坏，人工编辑无法恢复出可信的分区时：
-- **不要强行让它输出一个"看起来完整"的分区**——那会让下游把错误 ROI 当正常用。
-- 按 SKILL.md 核心原则第 3 条，**标记该脑区（或整个被试）为不可靠**，记入 `recon_status.tsv`，并在 `_dseg.tsv` 备注列注明。
-- 告知用户哪些 ROI 不可信，让其在下游分析中排除或单独处理。
+### Cases not reliably fixable
+When the anatomy in the lesion/malformation region is so severely disrupted that manual editing cannot recover a trustworthy parcellation:
+- **Do not force it to output a parcellation that "looks complete"** -- that would make downstream treat wrong ROIs as normal.
+- Per SKILL.md core principle 3, **flag the region (or the whole subject) as unreliable**, record it in `recon_status.tsv`, and note it in the notes column of `_dseg.tsv`.
+- Inform the user which ROIs are untrustworthy so they can exclude or handle them separately in downstream analyses.
 
-## T2/FLAIR 辅助（病变数据，两个层面）
+## T2/FLAIR assistance (lesion data, two levels)
 
-病变数据默认的纯 T1 流程在病变区最易无声出错，而多数病变（WMH、水肿、脱髓鞘、胶质增生）在 FLAIR/T2 上比 T1 清楚得多。当有配套 T2/FLAIR 时，从两个层面辅助：
+The default T1-only workflow for lesion data is most prone to silent errors in lesion regions, and most lesions (WMH, edema, demyelination, gliosis) are much clearer on FLAIR/T2 than on T1. When a matching T2/FLAIR is available, it assists at two levels:
 
-### 层面一：recon-all 的 T2/FLAIR pial 精修（病变场景的特殊考量）
-T2/FLAIR pial 精修本身已是常规步骤（见 SKILL.md 第 1 步），这里只强调病变场景下的额外注意点：
-- 病变/水肿区正是纯 T1 最易让 pial 表面膨出或跑飞的地方，精修在这些区域收益最大，病变数据尤其应启用（有可用 T2/FLAIR 时）。
-- 但病变本身在 T2/FLAIR 上的异常高/低信号也可能误导精修——精修算法可能把病变边界当成软脑膜边界。因此病变数据启用精修后，QC 要特别对照病变区的 pial 表面是否合理，而不是笼统看整体。
-- 若精修在病变区反而更糟，回退纯 T1，并按下文把该区域标记为不可靠。
+### Level 1: recon-all T2/FLAIR pial refinement (special considerations for lesions)
+T2/FLAIR pial refinement is already a routine step (see SKILL.md Step 1); here we only highlight additional points for the lesion scenario:
+- Lesion/edema regions are exactly where T1-only is most likely to make the pial surface bulge or run off; refinement yields the most benefit there, so it should especially be enabled for lesion data (when a usable T2/FLAIR exists).
+- However, the abnormally high/low signal of the lesion itself on T2/FLAIR can also mislead refinement -- the algorithm may take the lesion boundary for the pial boundary. So after enabling refinement on lesion data, QC must specifically check whether the pial surface in the lesion region is reasonable, rather than looking only at the overall picture.
+- If refinement makes the lesion region worse, fall back to T1-only and flag that region as unreliable as described below.
 
-### 层面二：病变 mask 勾画与定位
-FLAIR/T2 是病变勾画的底图。用于两件事：QC 时定位需重点检查的区域；以及为下游提供可排除的病变 ROI（如从连接分析中剔除病变脑区）。
-- **勾画底图选择**：FLAIR 对白质病变对比最好；某些病变（如靠近脑脊液的病灶，FLAIR 抑制 CSF 可能连带影响）可能 T2 更清楚——按病例选，两者都有时选目标病变显示最清晰的那个。
-- **mask 与分区的空间一致**：病变勾画常在 FLAIR/T2 原生空间做，但要用于标记 T1 空间的分区时，必须把 mask 配准/重采样到与分区一致的原生 T1w 空间。**mask 是（二值）离散数据，重采样用最近邻**（与分区同理，见 SKILL.md 核心原则第 4 条）。配准本身（T2/FLAIR→T1，同被试刚性）可复用或参照 `cross-modal-registration` 的思路，但本 skill 只需保证交付的 mask 与分区同空间、可叠加。
-- **命名与交付**：病变 mask 随分区一起交付，命名建议 `sub-..._desc-lesion_mask.nii.gz`，并在 `recon_status.tsv` 和相关 `_dseg.tsv` 备注中关联，让下游知道哪些 ROI 与病变重叠。
+### Level 2: lesion mask delineation and localization
+FLAIR/T2 is the base image for lesion delineation. It serves two purposes: localizing regions that need focused checking during QC; and providing downstream with a lesion ROI that can be excluded (e.g. removing lesioned regions from connectivity analysis).
+- **Choice of base image for delineation**: FLAIR gives the best contrast for white matter lesions; for some lesions (e.g. lesions near CSF, where FLAIR's CSF suppression may have a knock-on effect) T2 may be clearer -- choose per case; when both are available, choose the one that shows the target lesion most clearly.
+- **Spatial consistency between mask and parcellation**: lesion delineation is often done in FLAIR/T2 native space, but to use it for flagging T1-space parcels, the mask must be registered/resampled to the same native T1w space as the parcellation. **The mask is (binary) discrete data; resample with nearest neighbor** (same reasoning as for parcellations, see SKILL.md core principle 4). The registration itself (T2/FLAIR->T1, same-subject rigid) can reuse or follow the approach of `cross-modal-registration`, but this skill only needs to ensure the delivered mask is in the same space as the parcellation and can be overlaid.
+- **Naming and delivery**: the lesion mask is delivered together with the parcellation, suggested name `sub-..._desc-lesion_mask.nii.gz`, and linked in `recon_status.tsv` and in the notes of the relevant `_dseg.tsv`, so downstream knows which ROIs overlap with the lesion.
 
-### 不做病变填充（lesion filling）
-本 skill **不做**病变填充（把病变区替换为正常白质强度再跑 recon-all）。填充会改变原始数据、用不当会引入伪结构，且其适用性因病变类型差异大——若将来确有需要，属于需要专门评估和用户确认的分析选择，不纳入本 skill 的默认流程。当前策略是：用精修改善可改善的、用 mask 定位并标记不可改善的，不改动原始体素强度。
+### No lesion filling
+This skill **does not** do lesion filling (replacing the lesion region with normal white matter intensity before running recon-all). Filling alters the raw data, can introduce spurious structure if misused, and its suitability varies greatly by lesion type -- if it is genuinely needed in the future, it is an analysis choice requiring dedicated evaluation and user confirmation, and is not part of this skill's default workflow. The current strategy is: use refinement to improve what can be improved, use the mask to localize and flag what cannot, and do not alter raw voxel intensities.
 
-## 与下游的关系
-异常解剖的标记信息必须一路传到下游：`cross-modal-registration` 传播 ROI 时不会知道某个 ROI 在结构像阶段就已不可靠，除非本 skill 明确标记并通过 `recon_status.tsv` / `_dseg.tsv` 备注传递。这条信息链断了，病变区的错误 ROI 就会静默进入 DWI 连接、PET 摄取、fMRI 活动的定量结果。
+## Relationship with downstream
+Abnormal-anatomy flags must be carried all the way downstream: when `cross-modal-registration` propagates ROIs, it has no way of knowing that an ROI was already unreliable at the structural stage, unless this skill explicitly flags it and passes it on via `recon_status.tsv` / `_dseg.tsv` notes. If this information chain breaks, wrong ROIs in lesion regions will silently enter the quantitative results of DWI connectivity, PET uptake, and fMRI activity.

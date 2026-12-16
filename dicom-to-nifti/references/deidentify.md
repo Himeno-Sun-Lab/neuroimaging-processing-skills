@@ -1,36 +1,36 @@
-# PHI 去标识化
+# PHI de-identification
 
-任何离开本流程的数据都不得包含受保护健康信息（PHI）。去标识化分两层：**DICOM 标签清除** 和 **像素/面部去除**。
+No data leaving this pipeline may contain protected health information (PHI). De-identification has two layers: **DICOM tag removal** and **pixel/face removal**.
 
-## 一、DICOM 标签清除
+## 1. DICOM tag removal
 
-需清除或替换的高风险标签（非穷举）：
-- 患者姓名 `(0010,0010)`、患者 ID `(0010,0020)`、出生日期 `(0010,0030)`、性别以外的可识别信息
-- 检查日期/时间 `(0008,0020)/(0008,0030)`（如需保留相对时间做纵向分析，可做日期偏移而非直接删除）
-- 机构名称 `(0008,0080)`、机构地址、转诊医师、执行医师等 `(0008,xxxx)`
-- 设备序列号、station name 等可间接定位的字段
-- **私有标签**（各厂商 `(gggg,xxxx)` 组，g 为奇数）：可能含姓名、ID 冗余副本，需整组审查，保守起见默认清除未知私有标签
+High-risk tags to remove or replace (non-exhaustive):
+- Patient name `(0010,0010)`, patient ID `(0010,0020)`, date of birth `(0010,0030)`, and identifiable information other than sex
+- Study date/time `(0008,0020)/(0008,0030)` (if relative time must be kept for longitudinal analysis, apply a date shift rather than deleting outright)
+- Institution name `(0008,0080)`, institution address, referring physician, performing physician, etc. `(0008,xxxx)`
+- Device serial number, station name and other fields that could indirectly locate the source
+- **Private tags** (vendor `(gggg,xxxx)` groups, where g is odd): may contain redundant copies of name and ID; review the whole group, and to be conservative remove unknown private tags by default
 
-### 工具选择
-- `pydicom`（Python）：可编程精细控制，适合写进批量脚本
-- `deid`（Python 库，基于配方文件）：适合定义可复用的去标识规则集
-- `gdcm anonymize` / `dcmodify`（DCMTK）：命令行批处理
-- DICOM 标准 PS3.15 附录 E 定义了标准去标识 profile，可作为规则依据
+### Tool selection
+- `pydicom` (Python): programmable fine-grained control, suited for batch scripts
+- `deid` (Python library, recipe-file based): suited for defining reusable de-identification rule sets
+- `gdcm anonymize` / `dcmodify` (DCMTK): command-line batch processing
+- DICOM standard PS3.15 Annex E defines standard de-identification profiles and can serve as the rule basis
 
-### 去标识 ID 映射
-用去标识编码（`sub-001` 等）替换原始 ID。维护一份「原始ID ↔ 去标识ID」映射表，**单独加密安全存放，绝不进入 BIDS 数据集**。session 同理（`ses-baseline`/`ses-followup`）。
+### De-identified ID mapping
+Replace original IDs with de-identified codes (`sub-001`, etc.). Maintain an "original ID <-> de-identified ID" mapping table, **encrypted and stored separately and securely, never inside the BIDS dataset**. Same for sessions (`ses-baseline`/`ses-followup`).
 
-## 二、面部去除（defacing）
+## 2. Face removal (defacing)
 
-删除标签无法防止从像素重建面部。结构像（尤其高分辨率 T1）和含头部的 CT（PET 衰减校正 CT）需考虑 defacing。是否执行、用哪个工具，见 `references/anat.md`。
+Removing tags cannot prevent reconstructing the face from pixels. Structural images (especially high-resolution T1) and CT covering the head (PET attenuation-correction CT) need defacing considered. For whether to do it and which tool to use, see `references/anat.md`.
 
-## 三、批量场景的失败处理
+## 3. Failure handling in batch scenarios
 
-**去标识化失败（如遇到无法解析的私有标签、缺字段）的病例必须记录进「待人工处理」清单，绝不静默跳过、也绝不带 PHI 继续进入下游。** 这类静默失败在大批量中最难发现，且一旦 PHI 泄漏进共享数据集后果严重。
+**Cases where de-identification fails (e.g. unparseable private tags, missing fields) must be recorded in the "pending manual processing" list; never skip them silently, and never let them proceed downstream with PHI.** Such silent failures are the hardest to detect in large batches, and the consequences are severe once PHI leaks into a shared dataset.
 
-## 四、验证
+## 4. Verification
 
-去标识后抽样核对：
-- 用 `pydicom` 或 `dcmdump` 重新读取，确认高风险标签已清除
-- 对 defaced 结构像目视检查一张切片，确认面部已去除且脑组织完整
-- 确认 BIDS 输出的文件名、JSON sidecar 中不含原始 ID、姓名、机构信息
+After de-identification, spot-check samples:
+- Re-read with `pydicom` or `dcmdump` to confirm high-risk tags have been removed
+- Visually inspect one slice of each defaced structural image to confirm the face is removed and brain tissue is intact
+- Confirm the BIDS output file names and JSON sidecars contain no original IDs, names or institution information

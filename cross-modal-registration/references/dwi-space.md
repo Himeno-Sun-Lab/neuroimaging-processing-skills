@@ -1,46 +1,46 @@
-# T1 → DWI 空间配准
+# T1 → DWI space registration
 
-## 前提
-DWI 数据必须已完成涡流校正与场校正（topup/eddy，见 `dwi-processing` 或 `dicom-to-nifti` 的相关步骤），否则残余的 EPI 磁敏感畸变会被误当作需要配准补偿的形变，导致边界配准"过度拟合"畸变而非真实解剖差异。若不确定是否已校正，向用户确认，不要假设已校正就直接开始配准。
+## Prerequisites
+DWI data must already have undergone eddy-current and field correction (topup/eddy, see the relevant steps in `dwi-processing` or `dicom-to-nifti`); otherwise residual EPI susceptibility distortion will be mistaken for deformation that registration should compensate, causing boundary-based registration to "overfit" the distortion rather than true anatomical differences. If unsure whether correction has been done, confirm with the user; do not assume it has been corrected and start registering.
 
-## 参考体积的选择
-不要直接用原始多方向 DWI 做配准输入，用其代表性的单一体积：
-- 优先用 b0（`bval` 为 0 的体积），若有多个 b0，先取平均（`fslmaths` 或 `mrmath mean`）作为配准参考。
-- b0 的组织对比度低、边界模糊，是边界配准（BBR）比单纯强度配准更适合这里的原因——BBR 利用 T1 分割出的白质表面，去找 b0 中灰白质边界最匹配的变换，而不是直接比较像素强度。
+## Choosing the reference volume
+Do not use the raw multi-direction DWI directly as registration input; use a representative single volume:
+- Prefer b0 (volumes with `bval` 0); if there are multiple b0s, average them first (`fslmaths` or `mrmath mean`) to use as the registration reference.
+- b0 has low tissue contrast and blurry boundaries, which is why boundary-based registration (BBR) is better suited here than pure intensity-based registration - BBR uses the white-matter surface segmented from T1 to find the transform that best matches the gray/white boundary in b0, rather than directly comparing voxel intensities.
 
-## 命令示例（FSL epi_reg）
+## Example command (FSL epi_reg)
 
 ```bash
-epi_reg --epi=<mean_b0> --t1=<T1原图> --t1brain=<T1脑提取后> \
-        --out=<输出前缀，T1到b0空间>
+epi_reg --epi=<mean_b0> --t1=<original T1> --t1brain=<skull-stripped T1> \
+        --out=<output prefix, T1 to b0 space>
 ```
 
-`epi_reg` 内部会用 FreeSurfer 或 FSL 的白质分割做 BBR，因此依赖 `t1-t2-structural-processing` 已产出可靠的白质分割。若该 skill 使用的是 FreeSurfer，也可直接用 FreeSurfer 自带的 `bbregister`：
+`epi_reg` internally uses FreeSurfer or FSL white-matter segmentation for BBR, so it depends on `t1-t2-structural-processing` having produced a reliable white-matter segmentation. If that skill uses FreeSurfer, you can also use FreeSurfer's own `bbregister` directly:
 
 ```bash
 bbregister --s <FreeSurfer subject id> --mov <mean_b0> \
-           --reg <输出.dat或.lta> --dti
+           --reg <output .dat or .lta> --dti
 ```
 
-`bbregister` 的 `--dti` 参数针对 DWI 对比度做了适配，通常比通用 `epi_reg` 更稳。两者选一，优先用与 `t1-t2-structural-processing` 相同的工具生态（若该 skill 用 FreeSurfer，这里也用 FreeSurfer 工具链，避免坐标系/朝向在工具间转换时出错）。
+`bbregister`'s `--dti` option is adapted for DWI contrast and is usually more stable than the generic `epi_reg`. Choose one of the two, preferring the same tool ecosystem as `t1-t2-structural-processing` (if that skill uses FreeSurfer, use the FreeSurfer toolchain here too, to avoid coordinate-system/orientation errors when converting between tools).
 
-## 传播 ROI 到 DWI 空间
+## Propagating ROIs to DWI space
 
-分区图是离散标签数据，插值方法固定用最近邻；若还需要把 T1 或其他连续强度图重采样到 DWI 空间用于 QC 叠加，插值方法不同，完整对照见 `references/interpolation.md`，这里不重复。
+Parcellation maps are discrete label data, so interpolation is always nearest neighbour; if T1 or other continuous intensity maps also need to be resampled to DWI space for QC overlays, the interpolation method differs - see `references/interpolation.md` for the full table, not repeated here.
 
 ```bash
-# 用得到的变换（T1→DWI），对分区图做最近邻重采样
-antsApplyTransforms -d 3 -i <T1空间分区.nii.gz> -r <mean_b0参考图> \
-  -o <输出_space-dwi_desc-<atlas>_dseg.nii.gz> \
-  -t <T1到DWI的变换文件> --interpolation NearestNeighbor
+# Using the obtained transform (T1→DWI), resample the parcellation with nearest neighbour
+antsApplyTransforms -d 3 -i <T1-space parcellation.nii.gz> -r <mean_b0 reference image> \
+  -o <output_space-dwi_desc-<atlas>_dseg.nii.gz> \
+  -t <T1-to-DWI transform file> --interpolation NearestNeighbor
 ```
 
-若用 FSL 得到的变换（`.mat`），用 `flirt -applyxfm -interp nearestneighbour` 或先转换成 ANTs 可读格式，二选一但全流程保持一致，不要混用不同工具产出的变换格式却不做显式转换。
+If the transform came from FSL (`.mat`), use `flirt -applyxfm -interp nearestneighbour` or first convert it to an ANTs-readable format. Either is fine, but keep it consistent across the whole pipeline; do not mix transform formats produced by different tools without explicit conversion.
 
-## QC 要点
-- 叠加 b0 与传播后的白质/皮层分区，检查胼胝体、侧脑室等标志性结构边界是否吻合。
-- DWI 分辨率通常低于 T1，检查细小 ROI（如海马亚区）传播后是否因体素太大而丢失或严重失真——这种情况下小 ROI 的定量结果需要谨慎解读，属于 `dwi-processing` 分析阶段要考虑的局限性，本 skill 只需在 QC 记录中如实标注。
+## QC points
+- Overlay b0 with the propagated white-matter/cortical parcellation and check whether the boundaries of landmark structures such as the corpus callosum and lateral ventricles match.
+- DWI resolution is usually lower than T1; check whether small ROIs (e.g. hippocampal subfields) are lost or badly distorted after propagation because the voxels are too large - in that case quantitative results for small ROIs must be interpreted with caution. This is a limitation to consider in the `dwi-processing` analysis stage; this skill only needs to record it truthfully in the QC record.
 
-## 常见坑
-- bval/bvec 缺失或方向错误会间接影响这里：如果连 b0 都无法正确识别（bval 解析错误），配准参考体积本身就错了。若怀疑，回到 `dicom-to-nifti` skill 重新核对 DICOM→NIfTI 阶段的 bval/bvec 提取是否正确（该 skill 有专门处理弥散梯度提取的说明），修好上游再回来配准。
-- 多 session 数据：每个 session 的 DWI 单独配准，不要用一个 session 的变换套用到另一个 session，即使是同一病人。
+## Common pitfalls
+- Missing or wrongly oriented bval/bvec affects this step indirectly: if even b0 cannot be identified correctly (bval parsing error), the registration reference volume itself is wrong. If you suspect this, go back to the `dicom-to-nifti` skill and recheck whether bval/bvec extraction in the DICOM→NIfTI stage was correct (that skill has dedicated instructions for diffusion gradient extraction); fix upstream, then come back to register.
+- Multi-session data: register each session's DWI separately; do not apply one session's transform to another session, even for the same patient.

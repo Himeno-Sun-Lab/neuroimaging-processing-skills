@@ -1,88 +1,88 @@
 ---
 name: neuroimaging-methods-text
-description: 生成论文用的神经影像方法学描述文本（中英双语可选，成段文字+参数表），并自动收集工具版本号与推荐参考文献。触发词：写方法学/methods section、方法部分、描述处理流程、软件版本引用、参考文献、复现性描述；以及某处理步骤完成后用户确认要生成方法学文本时。读取本套 skill 各步产出的 meta.json（参数）和 *_status.tsv（状态/样本），覆盖 DICOM 转换、结构分割、跨模态配准、DWI、PET、fMRI 各环节。生成的文字严格基于实际记录的参数，不编造未记录的数值。
+description: "Generates neuroimaging methods text for papers (Chinese and/or English, as prose paragraphs + parameter tables), automatically collecting tool version numbers and recommended references. Triggers: write methods / methods section, methods part, describe the processing pipeline, software version citation, references, reproducibility description; and when the user confirms after a processing step completes that methods text should be generated. Reads the meta.json (parameters) and *_status.tsv (status/sample) produced at each step by this skill set, covering DICOM conversion, structural segmentation, cross-modal registration, DWI, PET, and fMRI. The generated text is strictly based on the parameters actually recorded and never fabricates unrecorded values."
 ---
 
-# 神经影像方法学文本生成
+# Neuroimaging Methods Text Generation
 
-把本套 skill 各步记录的参数和状态，转成可写进论文的方法学描述（中/英，成段文字 + 参数表），并附工具版本与参考文献。
+Turn the parameters and status recorded at each step by this skill set into a methods description ready for a paper (Chinese/English, prose paragraphs + parameter tables), with tool versions and references attached.
 
-## 数据来源（只写记录过的，不编造）
+## Data sources (only write what was recorded; never fabricate)
 
-方法学文本必须基于各处理 skill 实际记录的数据，**不得编造未记录的参数值**（这是学术诚信底线，也呼应"参数缺失要如实、不猜"的原则）：
-- 各 skill 的 `derivatives/<skill>/sourcedata/*_status.tsv`：样本量、被试/session 数、因 QC 排除的数量与原因。
-- 各 skill 产出的 `meta.json`：该步的具体参数（如追踪 streamline 数、SUVR 参考区、去噪方案、图谱等）。
-- `batch-queue-management` 的 `batch_summary.tsv`（若有）：整体样本流与排除情况。
+Methods text must be based on the data actually recorded by each processing skill. **Never fabricate unrecorded parameter values** (this is the bottom line of academic integrity, and it echoes the principle "report missing parameters truthfully, never guess"):
+- Each skill's `derivatives/<skill>/sourcedata/*_status.tsv`: sample size, number of subjects/sessions, number of and reasons for QC exclusions.
+- The `meta.json` produced by each skill: the specific parameters of that step (e.g. tractography streamline count, SUVR reference region, denoising scheme, atlas, etc.).
+- `batch_summary.tsv` from `batch-queue-management` (if present): overall sample flow and exclusions.
 
-读这些是读各 skill 产出的**数据文件**，属正常数据流（不是跨 skill 读文档）。若某参数在 meta/status 里没有记录，**不要凭领域惯例填一个数**——在文本中标出"该参数未记录，需用户补充"，请用户提供或回到对应步骤补记，绝不编造具体数值冒充实测。
+Reading these means reading the **data files** produced by each skill, which is normal data flow (not reading another skill's docs). If a parameter is not recorded in meta/status, **do not fill in a number based on field convention**: mark "this parameter was not recorded; needs user input" in the text, and ask the user to provide it or go back to the corresponding step to record it. Never fabricate a specific value and pass it off as measured.
 
-## 核心原则（务必遵守）
+## Core principles (must follow)
 
 1. <!-- CONVENTIONS:missing-parameter-principle:START -->
-**关键参数缺失时，询问用户或明确返回"缺失"，不得使用固定值代替。** 除非该值是领域内公认的惯例（如"多数扫描仪默认交错采集顺序"这类有据可查的标准约定），否则一律不得为了让流程跑通而临时填一个数字、选一个方向、编一个默认路径。使用惯例值时需在输出中明确注明"按惯例假设"，让下游和用户都能看到这是假设而非实测值。宁可中断当前病例、记入待处理清单并询问，也不能悄悄用猜测值继续——这类静默填值最危险，因为下游分析结果会看起来正常却是错的，而且很难被事后发现。所有"从协议/原始数据补齐"的表述，均指"查得到就用查到的值；查不到就问用户或标记缺失"，不是"查不到就估一个"。
+**When a key parameter is missing, ask the user or explicitly return "missing"; never substitute a fixed value.** Unless the value is a recognized convention in the field (a documented standard convention such as "most scanners default to interleaved acquisition order"), never fill in a number, pick a direction, or invent a default path ad hoc just to make the pipeline run. When a conventional value is used, explicitly note "assumed by convention" in the output so that downstream steps and the user can see it is an assumption rather than a measured value. It is better to stop the current case, add it to the pending list and ask than to quietly continue with a guessed value -- this kind of silent filling is the most dangerous, because downstream analysis results will look normal yet be wrong, and it is very hard to discover afterwards. Every phrase of the form "fill in from the protocol/raw data" means "if it can be looked up, use the value found; if not, ask the user or flag it as missing", not "if it cannot be found, estimate one".
 <!-- CONVENTIONS:missing-parameter-principle:END -->
-2. **只描述实际做过的步骤，参数用实测值。** 从 meta.json/status 读到什么写什么。未记录的参数标注待补，不编造（见"数据来源"）。不描述未执行的步骤（如没做 PVC 就不写做了 PVC）。
-3. **软件版本与文献必须准确。** 方法学要求引用软件版本和对应文献。版本号从 meta.json 记录或实际环境读取，不凭记忆写一个版本号（版本记错会误导复现）。文献给出推荐引用，但需用户核对（见 `references/citations.md`）。
-4. **语言与形式按用户当次要求。** 中/英双语、成段文字 / 参数表 / 两者，按用户当次指定；未指定时询问，不默认一种。
+2. **Describe only the steps actually performed, with measured parameter values.** Write what is read from meta.json/status. Mark unrecorded parameters as pending; never fabricate (see "Data Sources"). Do not describe steps that were not executed (e.g. if PVC was not done, do not write that PVC was done).
+3. **Software versions and references must be accurate.** Methods require citing software versions and the corresponding literature. Read version numbers from the meta.json record or the actual environment; never write a version number from memory (a wrong version misleads reproduction). Give recommended citations, but they need user verification (see `references/citations.md`).
+4. **Language and form follow the user's request for that run.** Chinese, English, or bilingual; prose paragraphs / parameter table / both, as the user specifies for that run. If not specified, ask; do not default to one.
 
-## 工具链确认与项目配置
+## Toolchain check and project configuration
 
 <!-- CONVENTIONS:toolchain-check:START -->
-**每个 skill 在某项目第一次运行相关处理时，先向用户确认将要用到的工具链，并把确认结果固化为项目配置文件，供后续所有对话查阅、不再重复询问。**
+**The first time each skill runs the relevant processing on a project, first confirm with the user the toolchain to be used, and persist the confirmed result as a project configuration file, so all later conversations can look it up instead of asking again.**
 
-判断是否"首次"的依据是项目根目录下的配置文件 `.neuroimaging-tools.yaml` 是否存在且包含本 skill 所需工具的条目：
-- **存在且完整** → 直接读取其中记录的环境和工具路径使用，不再询问。
-- **不存在或缺本 skill 所需条目** → 进入首次确认流程（见下），确认后写入/补全该文件。
+Whether it is the "first time" is determined by whether the configuration file `.neuroimaging-tools.yaml` exists in the project root and contains entries for the tools this skill needs:
+- **Exists and complete** → read and use the environment and tool paths recorded there directly; do not ask again.
+- **Missing, or lacking entries this skill needs** → enter the first-time confirmation flow (below), and after confirmation write/complete the file.
 
-首次确认流程：
-1. 列出本 skill 将用到的工具链（如 FreeSurfer、MRtrix3、ANTs、FSL、fMRIPrep、dcm2niix、Snakemake、Nilearn 等，按 skill 而定），向用户确认它们的位置/版本。用"工具可用性与本地文档"原则核实实际可用性（查 `--version`/`--help`，不猜）。
-2. **特别确认 Python 环境的位置**：明确使用哪个 Python 环境，**默认使用专用的 conda/mamba 环境**；**不要在系统 Python、Homebrew Python、或 FSL 自带 Python 下运行**本套流程的 Python 代码（这些环境的包版本可能与流程要求冲突、或污染 FSL 自身依赖），除非用户主动明确要求用某个特定解释器。若探测到当前默认 python 指向系统/brew/FSL 的解释器，提醒用户并请其指定专用 conda/mamba 环境。
-3. 把确认好的、skill 间共通的环境与工具设置写入项目根目录 `.neuroimaging-tools.yaml`（conda 环境名/路径、各工具可执行文件位置与版本、容器镜像、硬件/资源设置等），并在项目的 `CLAUDE.md`（或 `AGENT.md`，若项目用该约定）中加一段说明，指向该 yaml 并注明"已确认的工具链不要重复询问"，使后续任何新对话都能自动获知。
+First-time confirmation flow:
+1. List the toolchain this skill will use (e.g. FreeSurfer, MRtrix3, ANTs, FSL, fMRIPrep, dcm2niix, Snakemake, Nilearn, etc., depending on the skill) and confirm their locations/versions with the user. Verify actual availability following the "tool availability and local docs" principle (check `--version`/`--help`; do not guess).
+2. **Specifically confirm the location of the Python environment**: make explicit which Python environment is used; **by default use a dedicated conda/mamba environment**; **do not run** this pipeline's Python code **under the system Python, Homebrew Python, or FSL's bundled Python** (package versions in those environments may conflict with the pipeline's requirements, or pollute FSL's own dependencies), unless the user explicitly asks for a specific interpreter. If the current default python is detected to point to a system/brew/FSL interpreter, warn the user and ask them to specify a dedicated conda/mamba environment.
+3. Write the confirmed environment and tool settings shared across skills into `.neuroimaging-tools.yaml` in the project root (conda environment name/path, executable location and version of each tool, container images, hardware/resource settings, etc.), and add a short note to the project's `CLAUDE.md` (or `AGENT.md`, if the project uses that convention) pointing to this yaml and stating "do not ask again about the confirmed toolchain", so any later new conversation picks it up automatically.
 
-配置文件是 skill 间共享的单一数据源：一个 skill 首次确认并写入后，其它 skill 直接复用其中共通的条目（如 Python 环境、FSL/ANTs 路径），只需补充自己特有的工具。任何一项与记录不符或工具实际不可用时，按"工具可用性与本地文档"原则处理并提示用户更新配置，不静默使用不符的环境。
+The configuration file is the single source of truth shared across skills: once one skill has confirmed and written it for the first time, other skills directly reuse the shared entries (e.g. Python environment, FSL/ANTs paths) and only need to add their own specific tools. Whenever any item does not match the record or a tool is actually unavailable, handle it following the "tool availability and local docs" principle and prompt the user to update the configuration; do not silently use a mismatched environment.
 <!-- CONVENTIONS:toolchain-check:END -->
 
-## 工具可用性与本地文档
+## Tool availability and local documentation
 
 <!-- CONVENTIONS:prefer-local-tool-docs:START -->
-当已有工具无法按需求使用时（报错、版本不符、依赖缺失、参数不被识别等），**优先查询该工具的本地帮助文档与自带信息**（如 `--help`/`-h`、`man`、`--version`、工具自带的 usage/文档、已安装的 README），据此判断正确用法和当前环境下的实际能力——**不要依托训练知识或网络搜索去猜测**某个参数、版本行为或用法（训练知识可能过时，网络信息可能与本地实际安装的版本不符，猜测会导致用错参数或误判能力）。只有在通过本地帮助文档确认该工具在当前环境下**确实无法**满足需求后，才向用户反馈：说明具体问题（哪个工具、什么版本、缺什么依赖、哪个功能不可用），并给出推荐的解决方案（如升级到某版本、安装某依赖、改用某替代方案），供用户决定。不擅自用猜测的用法硬跑、也不静默降级。
+When an existing tool cannot be used as needed (errors, version mismatch, missing dependencies, unrecognized parameters, etc.), **first consult the tool's local help docs and built-in information** (e.g. `--help`/`-h`, `man`, `--version`, the tool's own usage/docs, installed READMEs), and use them to determine the correct usage and the actual capabilities in the current environment -- **do not rely on training knowledge or web searches to guess** a parameter, version behavior or usage (training knowledge may be outdated, web information may not match the locally installed version, and guessing leads to wrong parameters or misjudged capabilities). Only after confirming through the local help docs that the tool **really cannot** meet the need in the current environment, report to the user: explain the specific problem (which tool, which version, which dependency is missing, which feature is unavailable) and give a recommended solution (e.g. upgrade to a certain version, install a certain dependency, switch to a certain alternative) for the user to decide. Do not force a run with guessed usage, and do not silently downgrade.
 <!-- CONVENTIONS:prefer-local-tool-docs:END -->
 
-## 标准流程
+## Standard workflow
 
-### 第 1 步：确定范围与形式
-问清楚（或从用户请求提取）：要为哪些步骤生成（单步 / 整条链）、语言（中/英/双语）、形式（成段文字 / 参数表 / 两者）。缺失时询问（核心原则第 4 条）。
+### Step 1: Determine scope and form
+Clarify (or extract from the user's request): which steps to generate for (a single step / the whole chain), language (Chinese / English / bilingual), and form (prose paragraphs / parameter table / both). Ask if missing (core principle 4).
 
-### 第 2 步：收集参数与样本
-读相关步骤的 meta.json 和 *_status.tsv，提取参数、样本量、排除情况。缺失参数登记为"待补"，不编造。
+### Step 2: Collect parameters and sample
+Read the meta.json and *_status.tsv of the relevant steps and extract parameters, sample size, and exclusions. Register missing parameters as "pending"; never fabricate.
 
-### 第 3 步：收集工具版本与文献
-从 meta.json 的版本记录或实际环境收集所用工具版本；按 `references/citations.md` 给出各工具的推荐引用文献，标注需用户核对。
+### Step 3: Collect tool versions and references
+Collect the versions of the tools used from the version records in meta.json or the actual environment; give the recommended references for each tool per `references/citations.md`, marked as needing user verification.
 
-### 第 4 步：生成文本
-按各环节的模板组织成段方法学文字（和/或参数表），语言按要求。各环节写法与要点见 `references/` 下对应文件。生成后明确列出"待用户确认/补充"项（缺失参数、文献核对、任何"按惯例假设"的地方）。
+### Step 4: Generate the text
+Organize the methods prose (and/or parameter table) using each section's template, in the requested language. For how to write each section and its key points, see the corresponding file under `references/`. After generating, explicitly list the items "pending user confirmation/input" (missing parameters, reference verification, anything "assumed by convention").
 
-## 各环节的方法学写法
-- DICOM 转换、去标识、BIDS：`references/section-conversion.md`
-- 结构分割（FreeSurfer、T1/T2、病变处理）：`references/section-structural.md`
-- 跨模态配准（双向、fMRIPrep 复用）：`references/section-registration.md`
-- DWI（预处理、CSD、追踪、连接、标量）：`references/section-dwi.md`
-- PET（SUVR、参考区、PVC、静/动态）：`references/section-pet.md`
-- fMRI（fMRIPrep、去噪、功能连接）：`references/section-fmri.md`
-- 工具版本与文献：`references/citations.md`
+## Methods writing for each section
+- DICOM conversion, de-identification, BIDS: `references/section-conversion.md`
+- Structural segmentation (FreeSurfer, T1/T2, lesion handling): `references/section-structural.md`
+- Cross-modal registration (bidirectional, fMRIPrep reuse): `references/section-registration.md`
+- DWI (preprocessing, CSD, tractography, connectivity, scalars): `references/section-dwi.md`
+- PET (SUVR, reference region, PVC, static/dynamic): `references/section-pet.md`
+- fMRI (fMRIPrep, denoising, functional connectivity): `references/section-fmri.md`
+- Tool versions and references: `references/citations.md`
 
-## 输出
-生成的方法学文本作为文档交付（Markdown 或按用户要求的格式），包含：
-- 方法学正文（成段，按需中/英）。
-- 参数表（如要求）。
-- 工具版本表 + 推荐文献列表（标注待核对）。
-- "待确认/补充"清单：未记录参数、需核对文献、按惯例假设项。
+## Output
+Deliver the generated methods text as a document (Markdown or a format the user requests), containing:
+- The methods body (prose paragraphs, in Chinese/English as needed).
+- Parameter table (if requested).
+- Tool version table + recommended reference list (marked as pending verification).
+- A "pending confirmation/input" checklist: unrecorded parameters, references to verify, items assumed by convention.
 
-## 与其它 skill 的关系
-- 本 skill 是各处理 skill 的下游收尾：读它们的 meta/status 生成文字。它不修改任何处理结果，只做描述。
-- 处理 skill 完成后会（经共享约定）询问用户是否生成方法学，用户同意即触发本 skill。本 skill 也可独立触发（用户主动要写 methods）。
+## Relationship to other skills
+- This skill is the downstream wrap-up of the processing skills: it reads their meta/status to generate text. It does not modify any processing results; it only describes them.
+- After a processing skill completes, it asks the user (via the shared convention) whether to generate methods text; the user agreeing triggers this skill. This skill can also be triggered independently (the user proactively wants to write methods).
 
-## 常见问题排查
-- 某参数写不出/显示待补：该步 meta.json 未记录，回对应处理 skill 确认是否记全，或请用户提供，不编造。
-- 版本号不确定：从实际运行环境或 meta.json 读，不猜；读不到就标注待补。
-- 中英术语不一致：以领域通用术语为准，参数表数值中英一致，双语时保证两版描述同一实际流程。
+## Troubleshooting
+- A parameter cannot be written / shows as pending: that step's meta.json did not record it; go back to the corresponding processing skill to confirm whether everything was recorded, or ask the user to provide it. Never fabricate.
+- Version number uncertain: read it from the actual runtime environment or meta.json; do not guess. If it cannot be read, mark it as pending.
+- Inconsistent Chinese/English terminology: follow the field's standard terminology, keep parameter-table values identical between Chinese and English, and in bilingual mode make sure both versions describe the same actual pipeline.

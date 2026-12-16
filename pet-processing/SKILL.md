@@ -1,103 +1,103 @@
 ---
 name: pet-processing
-description: 处理 PET 影像做病理蛋白（tau、amyloid）区域定量。触发词：PET 处理、SUVR、tau/amyloid 定量、示踪剂摄取、参考区归一化、部分容积校正/PVC、病理蛋白分布、FDG/PIB/AV45/AV1451。以静态 SUVR 为主线（帧对齐/平均、参考区归一化、按脑区提取摄取），动态采集作可选分支（取平衡窗口退化为静态，或按需参考组织模型）；PVC 为可选开关；参考区按示踪剂（tau/amyloid）和用户协议选。消费 cross-modal-registration 传播到 PET 空间的分区提取 SUVR。与 cross-modal-registration 是往返关系：本 skill 先产出 PET 参考图供配准，配准传回分区后本 skill 再提取区域 SUVR。
+description: "Process PET images for regional quantification of pathological proteins (tau, amyloid). Triggers: PET processing, SUVR, tau/amyloid quantification, tracer uptake, reference region normalization, partial volume correction/PVC, pathological protein distribution, FDG/PIB/AV45/AV1451. Static SUVR is the main line (frame alignment/averaging, reference region normalization, per-region uptake extraction); dynamic acquisition is an optional branch (average the equilibrium window to reduce to static, or reference tissue models on demand); PVC is an optional switch; the reference region is chosen by tracer (tau/amyloid) and the user's protocol. Consumes the parcellation propagated into PET space by cross-modal-registration to extract SUVR. Round-trip relationship with cross-modal-registration: this skill first produces the PET reference image for registration; after registration returns the parcellation, this skill extracts regional SUVR."
 ---
 
-# PET 处理（SUVR 与病理蛋白区域定量）
+# PET Processing (SUVR and Regional Quantification of Pathological Proteins)
 
-处理 PET 做 tau/amyloid 等病理蛋白的区域定量。主线是静态 SUVR；动态采集作可选分支。
+Process PET for regional quantification of pathological proteins such as tau/amyloid. The main line is static SUVR; dynamic acquisition is an optional branch.
 
-## 与 cross-modal-registration 的时序（关键，先读）
+## Sequencing with cross-modal-registration (critical, read first)
 
-与 DWI 类似，本 skill 与 `cross-modal-registration` 是**往返**关系，按此顺序：
+As with DWI, this skill has a **round-trip** relationship with `cross-modal-registration`, in this order:
 
-1. **本 skill 阶段一 · 预处理**：帧对齐（多帧时）、生成用于配准的静态 PET 参考图（平衡窗口平均图）。
-2. **cross-modal-registration**：用该 PET 参考图做 T1→PET 刚性配准（互信息代价函数），把分区传播到 PET 空间，产出 `space-pet_desc-<atlas>_dseg.nii.gz`。
-3. **本 skill 阶段二 · 定量**：用传回的分区提取各脑区摄取，做参考区归一化得 SUVR，可选 PVC。
+1. **This skill, Stage 1 · Preprocessing**: frame alignment (for multi-frame data); generate the static PET reference image for registration (equilibrium-window average image).
+2. **cross-modal-registration**: use that PET reference image for T1→PET rigid registration (mutual information cost function), propagate the parcellation into PET space, and produce `space-pet_desc-<atlas>_dseg.nii.gz`.
+3. **This skill, Stage 2 · Quantification**: use the returned parcellation to extract per-region uptake, normalize by the reference region to get SUVR, optionally apply PVC.
 
-数据经 BIDS derivatives 文件传递。用户要求"PET 到 SUVR 一步到位"时，说明中间须穿插配准，按三段推进。
+Data are passed via BIDS derivatives files. When the user asks for "PET to SUVR in one go", explain that registration must be interleaved and proceed in three stages.
 
-## 核心原则（务必遵守）
+## Core principles (must follow)
 
 1. <!-- CONVENTIONS:missing-parameter-principle:START -->
-**关键参数缺失时，询问用户或明确返回"缺失"，不得使用固定值代替。** 除非该值是领域内公认的惯例（如"多数扫描仪默认交错采集顺序"这类有据可查的标准约定），否则一律不得为了让流程跑通而临时填一个数字、选一个方向、编一个默认路径。使用惯例值时需在输出中明确注明"按惯例假设"，让下游和用户都能看到这是假设而非实测值。宁可中断当前病例、记入待处理清单并询问，也不能悄悄用猜测值继续——这类静默填值最危险，因为下游分析结果会看起来正常却是错的，而且很难被事后发现。所有"从协议/原始数据补齐"的表述，均指"查得到就用查到的值；查不到就问用户或标记缺失"，不是"查不到就估一个"。
+**When a key parameter is missing, ask the user or explicitly return "missing"; never substitute a fixed value.** Unless the value is a recognized convention in the field (a documented standard convention such as "most scanners default to interleaved acquisition order"), never fill in a number, pick a direction, or invent a default path ad hoc just to make the pipeline run. When a conventional value is used, explicitly note "assumed by convention" in the output so that downstream steps and the user can see it is an assumption rather than a measured value. It is better to stop the current case, add it to the pending list and ask than to quietly continue with a guessed value -- this kind of silent filling is the most dangerous, because downstream analysis results will look normal yet be wrong, and it is very hard to discover afterwards. Every phrase of the form "fill in from the protocol/raw data" means "if it can be looked up, use the value found; if not, ask the user or flag it as missing", not "if it cannot be found, estimate one".
 <!-- CONVENTIONS:missing-parameter-principle:END -->
-2. **参考区按示踪剂和研究协议选择，不写死。** tau（如 AV1451）与 amyloid（如 PIB/AV45）的标准参考区不同（amyloid 常用小脑灰质，tau 常用小脑灰质或脑桥/白质），且同一示踪剂不同研究可能用不同参考区。必须按数据的 `trc-` 标签和用户指定选择，用户未指定时给出该示踪剂的常用选项并请其确认，不默认套一个。选错参考区会让全部 SUVR 系统性偏移。见 `references/suvr.md`。
-3. **静态/动态按帧信息判断，不猜。** 用 `dicom-to-nifti` 阶段记录的帧信息（`FrameTimesStart`/`FrameDuration`）判断是静态还是动态采集。动态数据默认取示踪剂平衡窗口帧平均退化为静态 SUVR（最常见）；仅在用户明确需要动态建模（DVR/BP）时才做参考组织模型。帧信息缺失时按核心原则第 1 条询问，不假设采集类型。见 `references/dynamic.md`。
-4. **PVC 是可选分析步骤，默认不开、需评估后由用户决定。** 部分容积效应在 PET 低分辨率下影响小 ROI 和薄皮层的 SUVR，但 PVC 本身引入假设与误差，做不好更糟，且不同研究惯例不同。不得默认替用户开启或关闭：向用户说明其数据是否可能明显受部分容积影响（小 ROI、tau 皮层薄带等）、建议评估，由用户决定是否做及用哪种方法，开启时记录方法。见 `references/pvc.md`。
-5. **本 skill 不做 ROI 边界调整来"改善"定量。** 传播来的分区若因 PET 低分辨率跨越组织边界，正确应对是 PVC（可选）或如实报告局限，**不得**擅自腐蚀/平滑 ROI 或挑体素——那会掩盖问题并引入选择偏倚。ROI 边界由 `cross-modal-registration` 准确传播，本 skill 按原样使用。
-6. **QC 不通过不放行。** 配准对齐（由配准 skill QC）、参考区勾画是否落在正确组织、SUVR 数值是否在生理合理范围，都要 QC，未通过不交付。数值/阈值检查之外，还须生成 SUVR 叠加 T1 的多切片可视化图供目视核查（见下）——数值在"合理范围"不代表空间分布正确，配准偏移、参考区勾画错误等问题往往要看图才能发现。
+2. **Choose the reference region by tracer and study protocol; do not hard-code it.** Standard reference regions differ between tau (e.g. AV1451) and amyloid (e.g. PIB/AV45) (amyloid commonly uses cerebellar gray matter; tau commonly uses cerebellar gray matter or pons/white matter), and different studies may use different reference regions for the same tracer. Choose according to the data's `trc-` label and the user's specification; if the user has not specified one, present the common options for that tracer and ask them to confirm; do not apply one by default. A wrong reference region systematically shifts every SUVR. See `references/suvr.md`.
+3. **Determine static vs. dynamic from frame information; do not guess.** Use the frame information recorded at the `dicom-to-nifti` stage (`FrameTimesStart`/`FrameDuration`) to determine whether the acquisition is static or dynamic. For dynamic data, the default is to average the frames in the tracer equilibrium window, reducing it to static SUVR (most common); fit reference tissue models only when the user explicitly needs dynamic modeling (DVR/BP). If frame information is missing, ask per core principle 1; do not assume the acquisition type. See `references/dynamic.md`.
+4. **PVC is an optional analysis step: off by default, decided by the user after assessment.** At PET's low resolution, partial volume effects affect SUVR in small ROIs and thin cortex, but PVC itself introduces assumptions and errors, can make things worse if done poorly, and conventions differ between studies. Do not enable or disable it on the user's behalf by default: explain to the user whether their data are likely to be noticeably affected by partial volume (small ROIs, thin cortical ribbon for tau, etc.), recommend an assessment, and let the user decide whether to apply it and which method to use; when enabled, record the method. See `references/pvc.md`.
+5. **This skill does not adjust ROI boundaries to "improve" quantification.** If a propagated parcellation crosses tissue boundaries because of PET's low resolution, the correct response is PVC (optional) or honestly reporting the limitation; **do not** erode/smooth ROIs or cherry-pick voxels on your own initiative—that masks the problem and introduces selection bias. ROI boundaries are accurately propagated by `cross-modal-registration`; this skill uses them as-is.
+6. **Nothing passes without QC.** Registration alignment (QC'd by the registration skill), whether the reference region delineation falls in the correct tissue, and whether SUVR values are in a physiologically plausible range all require QC; do not deliver anything that fails. Beyond numeric/threshold checks, also generate a multi-slice visualization of SUVR overlaid on T1 for visual inspection (see below)—values within a "plausible range" do not mean the spatial distribution is correct; problems such as registration offsets or wrong reference region delineation often only show up on the image.
 
-## 长任务监控
+## Long-task monitoring
 
 <!-- CONVENTIONS:long-task-monitoring:START -->
-对耗时很长的处理步骤（如 recon-all、fMRIPrep、eddy、tractography，动辄数十分钟到数小时），不能启动后就不管、直到结束才发现出错。应在运行期间做间隔检查（heartbeat/进度监控），及时发现卡死或异常：定期查看该步骤的日志/输出是否仍在推进（如日志有新行、临时输出在增长、进程存活），而非仅在结束时判断成败。发现长时间无进展（超过该步骤合理预期而输出/日志停滞）时，判定为疑似卡死，记入 `*_status.tsv`（如标 `stalled` 或 `needs_review`）并提示用户，而不是无限等待。间隔阈值按步骤合理耗时设定，缺少依据时询问用户或用保守值并注明。批量场景下由 `batch-queue-management` 统一监控各作业的存活与进度，单 skill 内则对其长任务步骤做基本的进度检查。
+For very long processing steps (e.g. recon-all, fMRIPrep, eddy, tractography, which often take tens of minutes to hours), do not start them and walk away, only discovering errors at the end. Perform periodic checks while running (heartbeat/progress monitoring) to catch hangs or anomalies promptly: regularly check whether the step's log/outputs are still progressing (e.g. new log lines, growing temporary outputs, process alive), rather than judging success only at the end. When there is no progress for a long time (outputs/logs stalled beyond what is reasonable for that step), treat it as a suspected hang, record it in `*_status.tsv` (e.g. mark `stalled` or `needs_review`) and notify the user, instead of waiting indefinitely. Set the check interval threshold according to the step's reasonable runtime; when there is no basis for it, ask the user or use a conservative value and note it. In batch scenarios `batch-queue-management` monitors the liveness and progress of all jobs centrally; within a single skill, do basic progress checks on its long-task steps.
 <!-- CONVENTIONS:long-task-monitoring:END -->
 
-## 工具链确认与项目配置
+## Toolchain check and project configuration
 
 <!-- CONVENTIONS:toolchain-check:START -->
-**每个 skill 在某项目第一次运行相关处理时，先向用户确认将要用到的工具链，并把确认结果固化为项目配置文件，供后续所有对话查阅、不再重复询问。**
+**The first time each skill runs the relevant processing on a project, first confirm with the user the toolchain to be used, and persist the confirmed result as a project configuration file, so all later conversations can look it up instead of asking again.**
 
-判断是否"首次"的依据是项目根目录下的配置文件 `.neuroimaging-tools.yaml` 是否存在且包含本 skill 所需工具的条目：
-- **存在且完整** → 直接读取其中记录的环境和工具路径使用，不再询问。
-- **不存在或缺本 skill 所需条目** → 进入首次确认流程（见下），确认后写入/补全该文件。
+Whether it is the "first time" is determined by whether the configuration file `.neuroimaging-tools.yaml` exists in the project root and contains entries for the tools this skill needs:
+- **Exists and complete** → read and use the environment and tool paths recorded there directly; do not ask again.
+- **Missing, or lacking entries this skill needs** → enter the first-time confirmation flow (below), and after confirmation write/complete the file.
 
-首次确认流程：
-1. 列出本 skill 将用到的工具链（如 FreeSurfer、MRtrix3、ANTs、FSL、fMRIPrep、dcm2niix、Snakemake、Nilearn 等，按 skill 而定），向用户确认它们的位置/版本。用"工具可用性与本地文档"原则核实实际可用性（查 `--version`/`--help`，不猜）。
-2. **特别确认 Python 环境的位置**：明确使用哪个 Python 环境，**默认使用专用的 conda/mamba 环境**；**不要在系统 Python、Homebrew Python、或 FSL 自带 Python 下运行**本套流程的 Python 代码（这些环境的包版本可能与流程要求冲突、或污染 FSL 自身依赖），除非用户主动明确要求用某个特定解释器。若探测到当前默认 python 指向系统/brew/FSL 的解释器，提醒用户并请其指定专用 conda/mamba 环境。
-3. 把确认好的、skill 间共通的环境与工具设置写入项目根目录 `.neuroimaging-tools.yaml`（conda 环境名/路径、各工具可执行文件位置与版本、容器镜像、硬件/资源设置等），并在项目的 `CLAUDE.md`（或 `AGENT.md`，若项目用该约定）中加一段说明，指向该 yaml 并注明"已确认的工具链不要重复询问"，使后续任何新对话都能自动获知。
+First-time confirmation flow:
+1. List the toolchain this skill will use (e.g. FreeSurfer, MRtrix3, ANTs, FSL, fMRIPrep, dcm2niix, Snakemake, Nilearn, etc., depending on the skill) and confirm their locations/versions with the user. Verify actual availability following the "tool availability and local docs" principle (check `--version`/`--help`; do not guess).
+2. **Specifically confirm the location of the Python environment**: make explicit which Python environment is used; **by default use a dedicated conda/mamba environment**; **do not run** this pipeline's Python code **under the system Python, Homebrew Python, or FSL's bundled Python** (package versions in those environments may conflict with the pipeline's requirements, or pollute FSL's own dependencies), unless the user explicitly asks for a specific interpreter. If the current default python is detected to point to a system/brew/FSL interpreter, warn the user and ask them to specify a dedicated conda/mamba environment.
+3. Write the confirmed environment and tool settings shared across skills into `.neuroimaging-tools.yaml` in the project root (conda environment name/path, executable location and version of each tool, container images, hardware/resource settings, etc.), and add a short note to the project's `CLAUDE.md` (or `AGENT.md`, if the project uses that convention) pointing to this yaml and stating "do not ask again about the confirmed toolchain", so any later new conversation picks it up automatically.
 
-配置文件是 skill 间共享的单一数据源：一个 skill 首次确认并写入后，其它 skill 直接复用其中共通的条目（如 Python 环境、FSL/ANTs 路径），只需补充自己特有的工具。任何一项与记录不符或工具实际不可用时，按"工具可用性与本地文档"原则处理并提示用户更新配置，不静默使用不符的环境。
+The configuration file is the single source of truth shared across skills: once one skill has confirmed and written it for the first time, other skills directly reuse the shared entries (e.g. Python environment, FSL/ANTs paths) and only need to add their own specific tools. Whenever any item does not match the record or a tool is actually unavailable, handle it following the "tool availability and local docs" principle and prompt the user to update the configuration; do not silently use a mismatched environment.
 <!-- CONVENTIONS:toolchain-check:END -->
 
-## 工具可用性与本地文档
+## Tool availability and local documentation
 
 <!-- CONVENTIONS:prefer-local-tool-docs:START -->
-当已有工具无法按需求使用时（报错、版本不符、依赖缺失、参数不被识别等），**优先查询该工具的本地帮助文档与自带信息**（如 `--help`/`-h`、`man`、`--version`、工具自带的 usage/文档、已安装的 README），据此判断正确用法和当前环境下的实际能力——**不要依托训练知识或网络搜索去猜测**某个参数、版本行为或用法（训练知识可能过时，网络信息可能与本地实际安装的版本不符，猜测会导致用错参数或误判能力）。只有在通过本地帮助文档确认该工具在当前环境下**确实无法**满足需求后，才向用户反馈：说明具体问题（哪个工具、什么版本、缺什么依赖、哪个功能不可用），并给出推荐的解决方案（如升级到某版本、安装某依赖、改用某替代方案），供用户决定。不擅自用猜测的用法硬跑、也不静默降级。
+When an existing tool cannot be used as needed (errors, version mismatch, missing dependencies, unrecognized parameters, etc.), **first consult the tool's local help docs and built-in information** (e.g. `--help`/`-h`, `man`, `--version`, the tool's own usage/docs, installed READMEs), and use them to determine the correct usage and the actual capabilities in the current environment -- **do not rely on training knowledge or web searches to guess** a parameter, version behavior or usage (training knowledge may be outdated, web information may not match the locally installed version, and guessing leads to wrong parameters or misjudged capabilities). Only after confirming through the local help docs that the tool **really cannot** meet the need in the current environment, report to the user: explain the specific problem (which tool, which version, which dependency is missing, which feature is unavailable) and give a recommended solution (e.g. upgrade to a certain version, install a certain dependency, switch to a certain alternative) for the user to decide. Do not force a run with guessed usage, and do not silently downgrade.
 <!-- CONVENTIONS:prefer-local-tool-docs:END -->
 
-## 输入契约（BIDS raw）
+## Input contract (BIDS raw)
 
 <!-- CONVENTIONS:bids-input-contract:START -->
-**处理类 skill（`t1-t2-structural-processing` / `dwi-processing` / `pet-processing` / `fmri-processing` / `cross-modal-registration`）的原始输入必须来自 `dicom-to-nifti` 产出的 BIDS raw，不得在本 skill 内私自把 DICOM 转成 NIfTI 绕过 BIDS 层。** 这条与 `bids-output-contract` 配对：一个负责产出规范 raw，其余负责只从规范 raw 消费。
+**The raw input of processing skills (`t1-t2-structural-processing` / `dwi-processing` / `pet-processing` / `fmri-processing` / `cross-modal-registration`) must come from the BIDS raw produced by `dicom-to-nifti`; a skill must not privately convert DICOM to NIfTI itself and bypass the BIDS layer.** This pairs with `bids-output-contract`: one is responsible for producing well-formed raw data, the others consume only from well-formed raw data.
 
-**适用范围（重要，避免把轻量使用卡死）**：本约定针对**从 DICOM 起步**或**已有一个 BIDS 数据集在多 skill 间流转**的情形——此时转换必须走 `dicom-to-nifti`，且不得只处理手头有的模态而把别的留在 BIDS 之外。判据是"**有没有 DICOM 要转 / 是不是在一条 BIDS 流水线里**"，不是"文件名像不像 BIDS"。若用户只是**临时**递来一个（或几个）已有的 NIfTI 让某个 skill 单独跑一下（如"把这个 T1 分个区""给这两幅图配个准"），既不涉及 DICOM 转换、也不要求纳入某个 BIDS 数据集，则**直接处理即可，属正常轻量用法，不必强套 dcm2bids/conversion_status 全套仪式**；只需做到：(a) 不臆造缺失的元数据（缺就问或标缺失，见 `missing-parameter-principle`）、(b) 在输出里注明输入不是来自标准 BIDS raw。换言之，这条堵的是"有 DICOM/有流水线却私自绕过"，不是给一次性小任务强加流程负担。
+**Scope (important, so lightweight use is not blocked)**: this convention targets cases that **start from DICOM** or where **an existing BIDS dataset flows across multiple skills** -- in those cases conversion must go through `dicom-to-nifti`, and you must not process only the modalities at hand while leaving others outside BIDS. The criterion is "**is there DICOM to convert / is this inside a BIDS pipeline**", not "does the filename look like BIDS". If the user just **ad hoc** hands over one (or a few) existing NIfTI files for a single skill to run on (e.g. "parcellate this T1", "register these two images"), involving neither DICOM conversion nor inclusion in a BIDS dataset, then **just process them directly -- this is normal lightweight use, and the full dcm2bids/conversion_status ritual need not be forced on it**; only make sure to: (a) not fabricate missing metadata (if missing, ask or flag it as missing; see `missing-parameter-principle`), and (b) note in the output that the input did not come from standard BIDS raw. In other words, this rule blocks "privately bypassing when there is DICOM/a pipeline", not imposing process overhead on one-off small tasks.
 
-开工前的**输入前置检查**（缺失即停，不得跳过）：
-1. 确认本 skill 所需模态的 BIDS raw 存在：`<BIDS根>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/` 下有对应的 `*.nii.gz` 及其 sidecar（DWI 另需 `.bval/.bvec`），并核对 `sourcedata/conversion_status.tsv` 中该被试/模态状态为 `done`。
-2. **若所需模态的 raw 不在 BIDS 里**：回到 `dicom-to-nifti` 把该模态补转进 BIDS（更新 `conversion_status.tsv`），再回来处理。**严禁**为了"先跑通"而临时用 `dcm2niix`/自制脚本把 DICOM 直接转进工作区——这会造成 raw 只有部分模态进 BIDS、数据集不一致、不可复核。也不得只处理手头已有的模态而默默把缺的模态留在 BIDS 之外。
-3. 状态为 `needs_review`/`failed` 的模态按其性质处理（人工确认 / 排错重转），不要拿半成品或存疑数据往下跑。
+**Input precondition checks** before starting (stop on anything missing; do not skip):
+1. Confirm the BIDS raw for the modalities this skill needs exists: under `<BIDS root>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/` there are the corresponding `*.nii.gz` files and their sidecars (DWI also needs `.bval/.bvec`), and check that the status of this subject/modality in `sourcedata/conversion_status.tsv` is `done`.
+2. **If the raw data for a needed modality is not in BIDS**: go back to `dicom-to-nifti` to convert that modality into BIDS (updating `conversion_status.tsv`), then come back to process. **Strictly forbidden**: converting DICOM directly into the working area with ad hoc `dcm2niix`/home-made scripts just to "get it running first" -- this leaves only some modalities of the raw data in BIDS, making the dataset inconsistent and unverifiable. Also do not process only the modalities already at hand while silently leaving the missing ones outside BIDS.
+3. Handle modalities whose status is `needs_review`/`failed` according to their nature (manual confirmation / troubleshoot and reconvert); do not push half-finished or questionable data downstream.
 
-**输出布局**：处理产物一律写入 `derivatives/<skill-name>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/`（BIDS-Derivatives 命名，derivatives 根目录含带 `GeneratedBy` 的 `dataset_description.json`）。不得把 raw、中间、最终产物混在一个扁平 `work/` 目录，也不得把衍生 NIfTI 回写进 raw 的 `sub-` 目录污染原始数据。纯中间/临时文件放该 skill 自己的 `derivatives/<skill>/sub-.../work/`（或独立 scratch 区），最终交付物用 BIDS-Derivatives 命名与目录。
+**Output layout**: processing outputs always go to `derivatives/<skill-name>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/` (BIDS-Derivatives naming; the derivatives root contains a `dataset_description.json` with `GeneratedBy`). Do not mix raw, intermediate and final outputs in one flat `work/` directory, and do not write derived NIfTI back into the raw `sub-` directories, polluting the raw data. Pure intermediate/temporary files go in the skill's own `derivatives/<skill>/sub-.../work/` (or a separate scratch area); final deliverables use BIDS-Derivatives naming and directories.
 
-**偏离须显式获批**：确无 DICOM、只拿到第三方散装 NIfTI 等特殊情况下要偏离本约定，先向用户说明并取得同意，并在 `sourcedata/` 的状态文件里注明数据来源与偏离原因，不静默走捷径。
+**Deviations require explicit approval**: in special cases such as having no DICOM at all, only loose third-party NIfTI, if you need to deviate from this convention, first explain to the user and get consent, and record the data source and the reason for the deviation in the status file under `sourcedata/`; do not silently take shortcuts.
 <!-- CONVENTIONS:bids-input-contract:END -->
 
-## 前置检查
+## Prerequisites check
 
 ```bash
-# 依赖示踪剂定量工具链，如 PETPVC（PVC 用）、FSL/ANTs（帧对齐、图像操作）
-fslmaths           # 图像运算
-# PVC 如启用：PETPVC 工具包
+# Requires the tracer quantification toolchain, e.g. PETPVC (for PVC), FSL/ANTs (frame alignment, image operations)
+fslmaths           # image arithmetic
+# If PVC is enabled: PETPVC toolkit
 ```
 
-确认上游输入：`dicom-to-nifti` 产出的 BIDS PET（`sub-..._trc-<化合物全称>_pet.nii.gz` + `.json`，含示踪剂信息、帧时间、是否衰变校正）。**先核对 `.json` 的 `ImageDecayCorrected`**——SUVR 假设数据已衰变校正，未校正会系统性偏差；缺失或未校正时按核心原则第 1 条处理，不假设已校正。
+Confirm the upstream input: BIDS PET produced by `dicom-to-nifti` (`sub-..._trc-<full compound name>_pet.nii.gz` + `.json`, containing tracer information, frame timing, and whether decay correction was applied). **Check `ImageDecayCorrected` in the `.json` first**—SUVR assumes the data are decay-corrected; uncorrected data cause systematic bias. If it is missing or the data are uncorrected, handle per core principle 1; do not assume the data are corrected.
 
-## 标准流程
+## Standard workflow
 
-### 阶段一：预处理（生成配准参考图）
-- 多帧数据：先帧间对齐（去除帧间头动），再取示踪剂平衡窗口帧平均，得静态 PET 参考图。
-- 单帧静态数据：直接作参考图（仍核对衰变校正）。
-- 动态判断与窗口选择见 `references/dynamic.md`。
-产出的静态 PET 参考图供 `cross-modal-registration` 做 T1→PET 配准。
+### Stage 1: Preprocessing (generate the registration reference image)
+- Multi-frame data: first align frames (remove inter-frame head motion), then average the frames in the tracer equilibrium window to get the static PET reference image.
+- Single-frame static data: use directly as the reference image (still check decay correction).
+- For static/dynamic determination and window selection, see `references/dynamic.md`.
+The resulting static PET reference image is used by `cross-modal-registration` for T1→PET registration.
 
-### （穿插）cross-modal-registration
-由配准 skill 用 PET 参考图完成 T1→PET 配准与分区传播，产出 `space-pet_desc-<atlas>_dseg.nii.gz`。本 skill 待其完成后继续。
+### (Interleaved) cross-modal-registration
+The registration skill uses the PET reference image to perform T1→PET registration and parcellation propagation, producing `space-pet_desc-<atlas>_dseg.nii.gz`. This skill continues once that is done.
 
-### 阶段二：SUVR 定量
-1. **参考区**：按 `trc-` 和用户指定选参考区，从传播的分区中取对应 ROI，计算参考区平均摄取。见 `references/suvr.md`。
-2. **区域 SUVR**：各目标脑区平均摄取 ÷ 参考区平均摄取 = SUVR。用传播来的分区按原样提取（核心原则第 5 条）。得到体素级 SUVR 图后，用 `scripts/extract_roi_suvr.py` 按分区逐 ROI 聚合，输出**各 ROI 平均 SUVR 的 CSV**（含体素数/均值/标准差/中位数）——这是本 skill 面向下游统计的核心定量产物。
+### Stage 2: SUVR quantification
+1. **Reference region**: choose the reference region by `trc-` and the user's specification, take the corresponding ROI from the propagated parcellation, and compute the mean reference region uptake. See `references/suvr.md`.
+2. **Regional SUVR**: mean uptake in each target region ÷ mean reference region uptake = SUVR. Extract using the propagated parcellation as-is (core principle 5). Once the voxel-wise SUVR image is available, use `scripts/extract_roi_suvr.py` to aggregate per ROI over the parcellation and output a **CSV of mean SUVR per ROI** (with voxel count/mean/SD/median)—this is this skill's core quantitative output for downstream statistics.
 
    ```bash
    python scripts/extract_roi_suvr.py <suvr.nii.gz> <dseg.nii.gz> <suvr_by_region.csv> \
@@ -105,61 +105,61 @@ fslmaths           # 图像运算
        [--composite <composite.json> --composite-out <suvr_composite.csv>]
    ```
 
-   `<dseg.nii.gz>` 是 `cross-modal-registration` 传回、已在 SUVR 同空间的分区（`space-pet_desc-<atlas>_dseg.nii.gz`）；脚本**不做重采样**（重采样标签属配准职责），形状不一致直接报错、affine 不符告警。`--labels` 把整数标签映射到区域名（自动识别 BIDS `dseg.tsv` / FreeSurferColorLUT / JSON 三种格式；标签值口径为分区图像里的整数体素值，注意部分 atlas 图像值 = XML index+1），不传则用数字标签名。可选 `--composite`（JSON：`{"复合区名": ["成员区名", ...]}`）按 region_name 匹配、**按体素加权**合并成员 ROI（等价并集求均值，非各 ROI 均值再平均，避免 ROI 大小造成偏倚），缺失成员告警跳过。合理性自检：参考区（如小脑）各子区的 SUVR 应聚集在 ~1.0。
-3. **可选 PVC**：若用户决定做，按选定方法在提取前施加。见 `references/pvc.md`。
-4. **可选动态建模**：仅在明确需要时。见 `references/dynamic.md`。
-5. **QC 可视化**：用 `scripts/plot_suvr_overlay.py` 生成 SUVR 图叠加 T1 的矢状/冠状/轴位多切片 PNG，**下方附一条通栏体素值分布直方图**（标注全脑均值与阳性阈值位置），供目视核查空间分布是否合理、配准是否对齐、参考区/目标区是否落在正确组织。
+   `<dseg.nii.gz>` is the parcellation returned by `cross-modal-registration`, already in the same space as the SUVR image (`space-pet_desc-<atlas>_dseg.nii.gz`); the script **does not resample** (resampling labels is the registration skill's responsibility): a shape mismatch is an error, an affine mismatch is a warning. `--labels` maps integer labels to region names (auto-detects three formats: BIDS `dseg.tsv` / FreeSurferColorLUT / JSON; label values refer to the integer voxel values in the parcellation image—note that for some atlases image value = XML index+1); if omitted, numeric label names are used. Optional `--composite` (JSON: `{"composite name": ["member region name", ...]}`) matches by region_name and merges member ROIs **voxel-weighted** (equivalent to the mean over the union, not an average of per-ROI means, which avoids bias from ROI size); missing members trigger a warning and are skipped. Sanity check: SUVR in the subregions of the reference region (e.g. cerebellum) should cluster around ~1.0.
+3. **Optional PVC**: if the user decides to apply it, apply the chosen method before extraction. See `references/pvc.md`.
+4. **Optional dynamic modeling**: only when explicitly needed. See `references/dynamic.md`.
+5. **QC visualization**: use `scripts/plot_suvr_overlay.py` to generate a sagittal/coronal/axial multi-slice PNG of the SUVR image overlaid on T1, **with a full-width voxel value distribution histogram below** (marking the whole-brain mean and the positivity threshold), for visual inspection of whether the spatial distribution is plausible, registration is aligned, and the reference/target regions fall in the correct tissue.
 
    ```bash
    python scripts/plot_suvr_overlay.py <t1.nii.gz> <suvr.nii.gz> <output.png> \
        --brain-mask <brain_mask.nii.gz> \
-       --suvr-label "SUVR (<参考区名称>)" [--threshold 1.11] [--cmap PET|RdYlBu_r]
+       --suvr-label "SUVR (<reference region name>)" [--threshold 1.11] [--cmap PET|RdYlBu_r]
    ```
 
-   `--cmap` 选 SUVR 色标，两种可选（overlay/色标/直方图三处共用同一个，保证可对读）：`PET`（默认，核医学彩虹标度 黑→蓝→绿→黄→红→白，突出高摄取）、`RdYlBu_r`（蓝→黄→红发散标度，以 ~1.0 为中心两侧分色，低于参考区偏蓝、高于偏红）。
+   `--cmap` selects the SUVR colormap, two choices (shared by overlay/colorbar/histogram so they can be read against each other): `PET` (default, nuclear-medicine rainbow scale black→blue→green→yellow→red→white, emphasizing high uptake) and `RdYlBu_r` (blue→yellow→red diverging scale centered at ~1.0, below the reference region trends blue, above trends red).
 
-   **默认方式（推荐）：底图传原始整颗 T1（未脑提取，保留颅骨/头皮做解剖参照），并用 `--brain-mask` 传入独立脑掩膜**——底图显示全头、便于核查配准与解剖定位，而 SUVR 叠加、色标窗宽、切片范围、直方图统计**全部限定在脑掩膜内**，脑外的配准/插值噪声不会被着色叠加、也不会拉偏色标范围。若手头只有已脑提取的 T1（脑外体素为 0）、又没有单独掩膜，则可省略 `--brain-mask`，脚本回退为拿"T1 非零区"当脑掩膜（底图即为脑提取后的样子）。两种方式的叠加/统计口径一致，区别只在底图是否带颅外结构。脚本内部先用 `nib.as_closest_canonical` 把图像重排到标准方向再切三视图，避免因不同文件存储方向不同导致矢状/轴位切反；色标范围与切片位置均从脑掩膜内的实际数据算，不按整幅图像的固定比例猜测。
+   **Default approach (recommended): pass the original whole-head T1 as the underlay (not skull-stripped, keeping skull/scalp as anatomical reference) and pass a separate brain mask via `--brain-mask`**—the underlay shows the whole head, making it easy to check registration and anatomical localization, while the SUVR overlay, colormap window, slice range and histogram statistics are **all restricted to the brain mask**, so registration/interpolation noise outside the brain is neither colored in the overlay nor allowed to skew the colormap range. If you only have a skull-stripped T1 (voxels outside the brain = 0) and no separate mask, you may omit `--brain-mask`; the script then falls back to using the "nonzero T1 region" as the brain mask (the underlay looks skull-stripped). Both approaches use the same overlay/statistics definitions; the only difference is whether the underlay includes extracranial structures. Internally, the script first reorients images to the standard orientation with `nib.as_closest_canonical` before cutting the three views, to avoid sagittal/axial views being swapped because files are stored in different orientations; the colormap range and slice positions are both computed from the actual data inside the brain mask, not guessed from fixed fractions of the whole image.
 
-   **底部直方图**：柱子按 SUVR 值用与上方叠加图/色标**同一 colormap、同一归一化**上色（三者一致可对读）；**黄色实线**标全脑均值（`mean`，永远从脑掩膜内实际体素算出并标注）、**白色虚线**标阳性阈值（`--threshold`），并在标题给出超阈体素占比与阳/阴性判定。`--threshold` **不设默认值**：阈值随示踪剂/参考区/队列而变，不传则只画均值线、不臆造阈值（核心原则第 1 条）。产出图存入 `sub-..._trc-<示踪剂>_desc-<atlas>_suvroverlay.png`，随 SUVR 结果一并交付、并计入 QC 记录。
+   **Bottom histogram**: bars are colored by SUVR value using the **same colormap and same normalization** as the overlay/colorbar above (all three consistent and readable against each other); a **solid yellow line** marks the whole-brain mean (`mean`, always computed from the actual voxels inside the brain mask and annotated), a **dashed white line** marks the positivity threshold (`--threshold`), and the title gives the fraction of suprathreshold voxels and the positive/negative call. `--threshold` **has no default**: the threshold varies with tracer/reference region/cohort; if not passed, only the mean line is drawn and no threshold is invented (core principle 1). The output figure is saved as `sub-..._trc-<tracer>_desc-<atlas>_suvroverlay.png`, delivered together with the SUVR results, and included in the QC record.
 
-### 运行日志与恢复
-维护 `<BIDS根>/derivatives/pet-processing/sourcedata/pet_status.tsv`（`status`：`in_progress`/`done`/`needs_review`/`failed`，区分阶段），并记录关键参数：示踪剂、参考区、是否 PVC 及方法、静态/动态及窗口。断点恢复方式同前序 skill。跨被试调度归 `batch-queue-management`。
+### Run log and resume
+Maintain `<BIDS root>/derivatives/pet-processing/sourcedata/pet_status.tsv` (`status`: `in_progress`/`done`/`needs_review`/`failed`, distinguished by stage), and record key parameters: tracer, reference region, whether PVC was applied and which method, static/dynamic and window. Checkpoint resume works the same as in the preceding skills. Cross-subject scheduling belongs to `batch-queue-management`.
 
-## 输出（BIDS Derivatives）
+## Outputs (BIDS Derivatives)
 
-放在 `derivatives/pet-processing/`：
+Placed under `derivatives/pet-processing/`:
 
 ```
-<BIDS根>/derivatives/pet-processing/
+<BIDS root>/derivatives/pet-processing/
 ├── dataset_description.json
 ├── sourcedata/pet_status.tsv
 └── sub-<label>/[ses-<label>/]pet/
-    sub-..._trc-<示踪剂>_space-pet_desc-ref_pet.nii.gz      ← 用于配准的静态参考图
-    sub-..._trc-<示踪剂>_desc-suvr_pet.nii.gz               ← SUVR 图（体素级）
-    sub-..._trc-<示踪剂>_desc-<atlas>_suvr.tsv              ← 各脑区 SUVR 表（extract_roi_suvr.py 产出，逐 ROI 均值/标准差/中位数/体素数）
-    sub-..._trc-<示踪剂>_desc-<atlas>_suvrcomposite.tsv     ← 复合 ROI SUVR 表（可选，体素加权合并）
-    sub-..._trc-<示踪剂>_desc-<atlas>_meta.json             ← 参考区、PVC、窗口等参数
-    sub-..._trc-<示踪剂>_desc-<atlas>_suvroverlay.png       ← SUVR 叠加 T1 QC 图（三视图 + 分布直方图）
+    sub-..._trc-<tracer>_space-pet_desc-ref_pet.nii.gz      ← static reference image for registration
+    sub-..._trc-<tracer>_desc-suvr_pet.nii.gz               ← SUVR image (voxel-wise)
+    sub-..._trc-<tracer>_desc-<atlas>_suvr.tsv              ← per-region SUVR table (from extract_roi_suvr.py; per-ROI mean/SD/median/voxel count)
+    sub-..._trc-<tracer>_desc-<atlas>_suvrcomposite.tsv     ← composite ROI SUVR table (optional, voxel-weighted merge)
+    sub-..._trc-<tracer>_desc-<atlas>_meta.json             ← reference region, PVC, window and other parameters
+    sub-..._trc-<tracer>_desc-<atlas>_suvroverlay.png       ← SUVR-on-T1 QC figure (three views + distribution histogram)
 ```
 
-- `trc-<示踪剂>` 与 `dicom-to-nifti` 的化合物全称命名一致（如 `trc-tau18FAV1451`、`trc-beta18FAV45`）。
-- 多示踪剂同一被试：每种示踪剂独立处理、独立输出，`trc-` 区分，不混淆。
-- 每个 SUVR 结果配套 `meta.json` 记录参考区、是否 PVC、静态/动态窗口等，供 `neuroimaging-methods-text`。
-- 被 `t1-t2-structural-processing` 标记为不可靠（病变）的脑区，其 SUVR 一并标注，供下游谨慎解读。
-- 只有通过 QC 的结果写入。
+- `trc-<tracer>` matches the full-compound-name naming used by `dicom-to-nifti` (e.g. `trc-tau18FAV1451`, `trc-beta18FAV45`).
+- Multiple tracers for the same subject: each tracer is processed and output independently, distinguished by `trc-`, never mixed. **Tracer-matching applies on the input side too**: each tracer lives in its own PET space, and SUVR must consume the reference image, T1→PET transform and `space-pet` parcellation from `cross-modal-registration` **for the corresponding `trc-`**; never use another tracer's registration outputs. A batch script that assumes "one PET per subject" and uses generic input/output names without `trc-` will **silently overwrite or mismatch** the first tracer's results when processing the second—always verify that read and write paths include `trc-` (see `cross-modal-registration/references/pet-space.md`).
+- Each SUVR result comes with a `meta.json` recording the reference region, whether PVC was applied, the static/dynamic window, etc., for `neuroimaging-methods-text`.
+- Regions flagged as unreliable (lesions) by `t1-t2-structural-processing` have their SUVR flagged as well, so downstream users interpret them with caution.
+- Only results that pass QC are written.
 
-## 与下游 skill 的衔接
-- `neuroimaging-methods-text` 读 `meta.json`/`pet_status.tsv` 生成方法学描述（示踪剂、参考区、PVC 与否、窗口等），参数记录须完整准确。
-- 区域 SUVR 表供用户做后续统计，本 skill 不做组间统计。
+## Hand-off to downstream skills
+- `neuroimaging-methods-text` reads `meta.json`/`pet_status.tsv` to generate the methods description (tracer, reference region, PVC or not, window, etc.); parameter records must be complete and accurate.
+- The regional SUVR table is for the user's subsequent statistics; this skill does not do group-level statistics.
 
-## 完成后
+## After completion
 
 <!-- CONVENTIONS:methods-text-prompt:START -->
-处理步骤成功完成后（尤其一个 skill 的主要产出已生成并通过 QC），主动**询问用户**是否要为刚完成的步骤生成或更新论文方法学描述文本——因为本套 skill 已在每步记录了 `meta.json`（参数）和 `*_status.tsv`（状态/样本），正是生成方法学的数据来源，趁数据新、上下文清晰时生成最准确。这是**询问**，不是自动生成：得到用户肯定答复后，再由 `neuroimaging-methods-text` skill 处理；用户不需要就跳过，不擅自生成、也不反复追问。方法学文本的生成逻辑不在本步 skill 内实现，只发出询问。
+After a processing step completes successfully (especially once a skill's main outputs have been generated and passed QC), proactively **ask the user** whether to generate or update the paper methods description for the step just completed -- because this skill suite has recorded `meta.json` (parameters) and `*_status.tsv` (status/samples) at every step, which are exactly the data sources for methods text, and generating it while the data are fresh and the context is clear is most accurate. This is a **question**, not automatic generation: only after the user answers yes is it handled by the `neuroimaging-methods-text` skill; if the user does not need it, skip it -- do not generate it unilaterally, and do not ask repeatedly. The methods text generation logic is not implemented in this step's skill; it only asks the question.
 <!-- CONVENTIONS:methods-text-prompt:END -->
 
-## 常见问题排查
-- SUVR 整体偏移：优先查参考区是否选对、参考区 ROI 是否准确落在目标组织（如小脑灰质未含入白质/静脉窦）。
-- 小 ROI 或皮层 SUVR 偏低：部分容积效应，评估是否需要 PVC（核心原则第 4 条）。
-- 强度非定量/异常：查衰变校正、帧平均窗口是否正确。
-- 分区在 PET 空间大片错位：配准问题，回配准步骤核对。
+## Troubleshooting
+- Global SUVR shift: first check whether the reference region is the right choice and whether the reference region ROI falls accurately in the intended tissue (e.g. cerebellar gray matter not including white matter/venous sinuses).
+- Low SUVR in small ROIs or cortex: partial volume effect; assess whether PVC is needed (core principle 4).
+- Non-quantitative/abnormal intensities: check decay correction and whether the frame-averaging window is correct.
+- Parcellation grossly misaligned in PET space: a registration problem; go back to the registration step and check.

@@ -1,25 +1,25 @@
-# 动态采集的处理
+# Processing dynamic acquisitions
 
-## 先判断静态还是动态
-用 `dicom-to-nifti` 阶段记录的帧信息判断（SKILL.md 核心原则第 3 条）：
-- `FrameTimesStart`/`FrameDuration` 显示单帧或少数几帧、覆盖一个较晚的时间窗 → 静态采集。
-- 多帧、从注射后覆盖较长时间序列 → 动态采集。
-帧信息缺失时询问用户采集协议，不假设。
+## First determine static vs. dynamic
+Determine this from the frame information recorded at the `dicom-to-nifti` stage (SKILL.md core principle 3):
+- `FrameTimesStart`/`FrameDuration` show a single frame or a few frames covering a relatively late time window → static acquisition.
+- Many frames covering a long time series starting from injection → dynamic acquisition.
+If frame information is missing, ask the user about the acquisition protocol; do not assume.
 
-## 动态数据的两条路径
+## Two paths for dynamic data
 
-### 路径一：退化为静态 SUVR（默认，最常见）
-绝大多数病理蛋白区域分布分析用这种：从动态序列中取**示踪剂平衡窗口**的帧做平均，得到与静态采集等价的图像，再走标准 SUVR 流程。
-- 平衡窗口因示踪剂而异（如某些 tau/amyloid 示踪剂常用注射后特定分钟区间），按示踪剂和用户研究协议确定窗口，不猜（核心原则第 1 条）。
-- 取窗口前先做帧间对齐（动态序列跨时间长，头动明显）。
-- 窗口选择记入 `meta.json`——这是方法学必写项。
+### Path 1: Reduce to static SUVR (default, most common)
+The vast majority of regional pathological protein distribution analyses use this: average the frames in the **tracer equilibrium window** of the dynamic series to obtain an image equivalent to a static acquisition, then follow the standard SUVR workflow.
+- The equilibrium window differs by tracer (e.g. some tau/amyloid tracers commonly use a specific post-injection minute interval); determine the window from the tracer and the user's study protocol; do not guess (core principle 1).
+- Align frames before taking the window (dynamic series span a long time, so head motion is substantial).
+- Record the window choice in `meta.json`—this is a mandatory item for the methods.
 
-### 路径二：动态建模（仅在明确需要时）
-仅当用户明确要动态定量参数（如 DVR 分布容积比、BP 结合潜力）时才做，属于更复杂的分析：
-- 参考组织模型（如 SRTM、Logan 参考图法）用参考区时间活度曲线替代动脉输入函数，避免动脉采血。
-- 需要完整、对齐良好的动态序列和准确的参考区时间曲线。
-- 模型选择、拟合窗口等参数按研究方法确定并完整记录。
-- 这条路径超出常规 SUVR 主线，实施前与用户确认其确实需要动态参数而非静态 SUVR。
+### Path 2: Dynamic modeling (only when explicitly needed)
+Do this only when the user explicitly wants dynamic quantitative parameters (e.g. DVR distribution volume ratio, BP binding potential); it is a more complex analysis:
+- Reference tissue models (e.g. SRTM, Logan reference plot) use the reference region time-activity curve in place of an arterial input function, avoiding arterial blood sampling.
+- Requires a complete, well-aligned dynamic series and an accurate reference region time curve.
+- Parameters such as model choice and fitting window are determined by the study's methods and fully recorded.
+- This path goes beyond the routine SUVR main line; before implementing it, confirm with the user that they really need dynamic parameters rather than static SUVR.
 
-## 与配准的关系
-无论哪条路径，用于配准的都是一张静态参考图（平衡窗口平均或建模用的早期/晚期合成图），配准逻辑同静态（见 SKILL.md 时序一节）。动态序列本身不直接参与配准。
+## Relation to registration
+Whichever path is taken, registration uses a single static reference image (equilibrium-window average, or an early/late composite image for modeling); the registration logic is the same as for static data (see the sequencing section in SKILL.md). The dynamic series itself does not take part in registration directly.

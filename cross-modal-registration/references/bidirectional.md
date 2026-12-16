@@ -1,48 +1,48 @@
-# 双向变换与跨空间数据流动
+# Bidirectional transforms and cross-space data flow
 
-本 skill 支持数据在个体原生空间（DWI/PET 追踪、定量所在）与 MNI 标准空间（fMRI、标准图谱所在）之间双向流动。核心是：配准变换可逆，保存并规范提供两个方向，让数据按需搬运。
+This skill supports bidirectional data flow between subject native space (where DWI/PET tracking and quantification live) and MNI standard space (where fMRI and standard atlases live). The core idea: registration transforms are invertible; save and provide both directions in a standard way so data can be moved as needed.
 
-## 变换是可逆的，算一次得两向
+## Transforms are invertible: compute once, get both directions
 
-一次配准同时给出正反两个方向的变换，不需要算两遍：
-- **ANTs**（非线性，如 T1↔MNI）：`antsRegistrationSyN.sh` 输出的复合变换本身包含正向 warp 和反向 warp。用 `antsApplyTransforms` 时按需选方向，`[warp,1]` 表示用反向。保存 `.h5` 复合变换即含两向。
-- **FSL**（线性，如 T1↔DWI/PET）：正向 `.mat` 用 `convert_xfm -inverse` 得反向 `.mat`。两个都存，命名用 `from-A_to-B` 和 `from-B_to-A` 区分。
+A single registration yields both the forward and the inverse transform; there is no need to compute twice:
+- **ANTs** (nonlinear, e.g. T1↔MNI): the composite transform output by `antsRegistrationSyN.sh` itself contains both the forward warp and the inverse warp. With `antsApplyTransforms`, choose the direction as needed; `[warp,1]` means use the inverse. Saving the `.h5` composite transform covers both directions.
+- **FSL** (linear, e.g. T1↔DWI/PET): obtain the inverse `.mat` from the forward `.mat` with `convert_xfm -inverse`. Save both, distinguishing them by `from-A_to-B` and `from-B_to-A` naming.
 
-按契约（registration-derivatives-contract）DWI/PET 与 T1、T1 与 MNI 的变换都要存正反两向。
+Per the contract (registration-derivatives-contract), the DWI/PET-to-T1 and T1-to-MNI transforms must all be saved in both directions.
 
-## fMRI 变换复用 fMRIPrep，不重算
+## fMRI transforms are reused from fMRIPrep, not recomputed
 
-fMRIPrep 在预处理时已经算好并保存了高质量的 BOLD↔T1w、T1w↔MNI152NLin2009cAsym 变换（在 fMRIPrep derivatives 里，命名同为 `from-*_to-*_mode-image_xfm`）。本 skill：
-- **不为 fMRI 重跑 T1→BOLD 配准**——重算既浪费又可能与 fMRIPrep 内部使用的变换不一致，导致 fMRI 预处理结果和后续跨模态搬运用了两套不同的对齐。
-- 而是记录/引用 fMRIPrep 变换的路径，纳入跨空间数据流动。
-- 仅当需要在 BOLD 原生空间得到分区（个体空间功能连接）时，用 fMRIPrep 的 MNI→BOLD 或 T1→BOLD 变换把分区传播到 BOLD 空间；分区是离散标签，用最近邻（见 interpolation 约定）。
+During preprocessing, fMRIPrep has already computed and saved high-quality BOLD↔T1w and T1w↔MNI152NLin2009cAsym transforms (in the fMRIPrep derivatives, also named `from-*_to-*_mode-image_xfm`). This skill:
+- **Does not rerun T1→BOLD registration for fMRI** - recomputing is wasteful and may be inconsistent with the transforms fMRIPrep used internally, causing the fMRI preprocessing results and later cross-modal data movement to use two different alignments.
+- Instead records/references the paths of the fMRIPrep transforms and incorporates them into cross-space data flow.
+- Only when a parcellation is needed in BOLD native space (subject-space functional connectivity) does it propagate the parcellation into BOLD space with fMRIPrep's MNI→BOLD or T1→BOLD transform; parcellations are discrete labels, so use nearest neighbour (see the interpolation convention).
 
-读 fMRIPrep 的变换是读其产出的数据文件，属正常数据流（不是跨 skill 读文档）。
+Reading fMRIPrep's transforms means reading its output data files; this is normal data flow (not reading another skill's documentation).
 
-## 跨空间搬运的组合变换
+## Composite transforms for cross-space movement
 
-要把某空间的数据搬到另一空间，把途经的变换组合成**一次**重采样（多次重采样累积插值误差，见本 skill 核心原则第 5 条与 interpolation 约定）。
+To move data from one space to another, compose the transforms along the path into **a single** resampling (repeated resampling accumulates interpolation error; see core principle 5 of this skill and the interpolation convention).
 
-### 个体空间 → MNI（如 DWI 的 FA、PET 的 SUVR 搬到 MNI 与 fMRI 对照）
-链路：模态原生空间 → T1w → MNI。组合 `from-<模态>_to-T1w` 与 `from-T1w_to-MNI`，一次 `antsApplyTransforms` 提供两个变换：
+### Subject space → MNI (e.g. moving DWI FA or PET SUVR to MNI for comparison with fMRI)
+Path: modality native space → T1w → MNI. Compose `from-<modality>_to-T1w` with `from-T1w_to-MNI`, supplying both transforms in one `antsApplyTransforms` call:
 ```bash
-antsApplyTransforms -d 3 -i <个体空间图，如FA.nii.gz> -r <MNI模板> \
+antsApplyTransforms -d 3 -i <subject-space map, e.g. FA.nii.gz> -r <MNI template> \
   -o <space-MNI_...nii.gz> \
-  -t <from-T1w_to-MNI的warp.h5> \
-  -t <from-模态_to-T1w变换> \
-  --interpolation <按数据类型：FA等连续图用Linear>
+  -t <warp.h5 of from-T1w_to-MNI> \
+  -t <from-modality_to-T1w transform> \
+  --interpolation <by data type: Linear for continuous maps such as FA>
 ```
-（ANTs 变换从右到左应用：先模态→T1，再 T1→MNI。顺序执行前用已知位置的测试 ROI 核对，见 `atlas-selection.md`。）
+(ANTs applies transforms right to left: modality→T1 first, then T1→MNI. Before running, verify the order with a test ROI at a known location; see `atlas-selection.md`.)
 
-### MNI → 个体空间（如 MNI 定义的 fMRI 结果/图谱搬到 DWI 或 PET 空间）
-反方向组合：`from-MNI_to-T1w`（T1↔MNI 的反向）接 `from-T1w_to-<模态>`。插值按数据类型：图谱/分区用最近邻，统计图等连续量用线性。
+### MNI → subject space (e.g. moving MNI-defined fMRI results/atlases to DWI or PET space)
+Compose in the reverse direction: `from-MNI_to-T1w` (the inverse of T1↔MNI) followed by `from-T1w_to-<modality>`. Interpolation by data type: nearest neighbour for atlases/parcellations, linear for continuous quantities such as statistical maps.
 
-### fMRI 与个体模态对照
-- 若在 MNI 做对照：DWI/PET 结果按上面"个体→MNI"搬到 MNI，与 fMRIPrep 输出的 MNI 空间 BOLD/连接结果直接对照。
-- 若在个体空间做对照：把 fMRI 的 MNI 空间结果按"MNI→个体空间"搬到目标模态原生空间。
-两个方向按分析需要选，本 skill 都支持（变换双向齐备）。
+### Comparing fMRI with subject-space modalities
+- To compare in MNI: move DWI/PET results to MNI via "subject → MNI" above and compare directly with the MNI-space BOLD/connectivity results output by fMRIPrep.
+- To compare in subject space: move the fMRI MNI-space results to the target modality's native space via "MNI → subject space".
+Choose the direction according to the analysis; this skill supports both (transforms are available in both directions).
 
 ## QC
-- 每个方向的变换都要验证：用已知解剖位置的测试点/ROI 确认搬运后落点正确，防止方向用反（用反通常导致整体错位或镜像，QC 可辨）。
-- 组合变换后检查结果图与目标空间参考图对齐。
-- fMRIPrep 变换复用前，确认其预处理本身 QC 通过（fMRIPrep 的玻璃箱报告），坏的配准不要纳入跨模态流动。
+- Verify the transform in each direction: use test points/ROIs at known anatomical locations to confirm they land correctly after movement, to guard against reversed directions (a reversed direction usually causes global misalignment or mirroring, detectable at QC).
+- After composing transforms, check that the result image aligns with the target-space reference image.
+- Before reusing fMRIPrep transforms, confirm that its preprocessing itself passed QC (fMRIPrep's glass-box report); do not bring bad registrations into cross-modal data flow.

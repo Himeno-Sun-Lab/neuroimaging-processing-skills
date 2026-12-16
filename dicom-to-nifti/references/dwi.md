@@ -1,32 +1,32 @@
-# DWI（dwi）：弥散数据转换要点
+# DWI (dwi): diffusion data conversion notes
 
-## BIDS 命名与配套文件
+## BIDS naming and companion files
 - `sub-<label>[_ses-<label>]_dwi.nii.gz`
-- 每个 dwi.nii.gz **必须**配套：
-  - `_dwi.bval`：b 值（每个方向一个数值）
-  - `_dwi.bvec`：梯度方向（3×N）
-  - `_dwi.json`：sidecar 元数据
+- Each dwi.nii.gz **must** be accompanied by:
+  - `_dwi.bval`: b-values (one value per direction)
+  - `_dwi.bvec`: gradient directions (3×N)
+  - `_dwi.json`: sidecar metadata
 
-缺少 bval/bvec，下游 `dwi-processing`（涡流校正、纤维追踪）无法进行。
+Without bval/bvec, downstream `dwi-processing` (eddy-current correction, tractography) cannot proceed.
 
-## 转换后必须核对的三件事
+## Three things to check after conversion
 
-### 1. bval/bvec 是否成功提取
-dcm2niix 一般能从标准 DICOM 提取梯度信息，但某些厂商（尤其 Philips、部分 GE 协议）把梯度方向放在私有标签里，可能提取失败或为空。转换后检查：
-- bval 文件行数/列数与体积数一致
-- bvec 不全为 0（全 0 说明未提取成功）
-- b0 体积（bval=0）数量与协议预期一致
+### 1. Were bval/bvec extracted successfully
+dcm2niix can generally extract gradient information from standard DICOM, but some vendors (especially Philips and some GE protocols) store gradient directions in private tags, so extraction may fail or come out empty. After conversion, check:
+- The number of rows/columns in the bval file matches the number of volumes
+- bvec is not all zeros (all zeros means extraction failed)
+- The number of b0 volumes (bval=0) matches what the protocol expects
 
-若失败，尝试：更新 dcm2niix 版本、检查是否为 enhanced DICOM、或从厂商导出的原始梯度表手动补齐。
+If it fails, try: updating dcm2niix, checking whether it is enhanced DICOM, or filling in manually from the raw gradient table exported by the vendor.
 
-### 2. 梯度方向是否正确
-方向错误会导致纤维追踪结果整体错误但不报错——最隐蔽的坑。确认：
-- bvec 坐标系与 NIfTI 图像方向一致（dcm2niix 通常已转到图像坐标系，但跨工具时需复核）
-- 如与已知解剖结构（如胼胝体、皮质脊髓束）追踪结果矛盾，优先怀疑方向翻转（某一轴符号相反）
+### 2. Are the gradient directions correct
+Wrong directions make tractography results entirely wrong without raising any error — the most insidious pitfall. Confirm:
+- The bvec coordinate system matches the NIfTI image orientation (dcm2niix usually converts to the image coordinate system already, but recheck when moving between tools)
+- If tracking results contradict known anatomy (e.g. corpus callosum, corticospinal tract), suspect a direction flip first (one axis with the wrong sign)
 
-### 3. 多壳 / 反相位编码
-- 多壳（multi-shell）数据：确认所有 shell 的 b 值都进入了 bval，不同 shell 未被拆成多个序列。
-- 若采集了反相位编码 b0（用于 topup 场校正），单独转换并命名，BIDS 中用 `dir-<label>` 实体（如 `dir-AP` / `dir-PA`），sidecar 中 `PhaseEncodingDirection` 与 `TotalReadoutTime` 必须存在——这两个字段是 topup/eddy 场校正的前提。
+### 3. Multi-shell / reversed phase encoding
+- Multi-shell data: confirm the b-values of all shells made it into bval and that different shells were not split into separate sequences.
+- If reversed-phase-encoding b0s were acquired (for topup field correction), convert and name them separately, using the BIDS `dir-<label>` entity (e.g. `dir-AP` / `dir-PA`); `PhaseEncodingDirection` and `TotalReadoutTime` must be present in the sidecar — these two fields are prerequisites for topup/eddy field correction.
 
-## sidecar 必需字段
-下游校正依赖：`PhaseEncodingDirection`、`TotalReadoutTime`（或 `EffectiveEchoSpacing` + 矩阵）、`EchoTime`。缺失时先尝试从协议文档或原始 DICOM 私有标签中查找。**查不到时向用户询问具体值，或在 sidecar/日志中明确标记该字段缺失，不得填入猜测值或行业"典型值"顶替**——错误的相位编码方向或读出时间会让场校正结果看起来正常但实际是错的，属于最难事后发现的错误类型。
+## Required sidecar fields
+Downstream correction depends on: `PhaseEncodingDirection`, `TotalReadoutTime` (or `EffectiveEchoSpacing` + matrix), `EchoTime`. When missing, first try to find them in protocol documents or raw DICOM private tags. **If they cannot be found, ask the user for the specific values, or explicitly mark the field as missing in the sidecar/log; never fill in a guessed value or an industry "typical value" as a substitute** — a wrong phase-encoding direction or readout time makes field-correction results look normal while actually being wrong, which is the hardest type of error to catch after the fact.

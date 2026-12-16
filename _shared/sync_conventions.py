@@ -2,26 +2,26 @@
 """
 sync_conventions.py
 
-把 _shared/conventions.md 里维护的约定条款，内联同步进各 skill 的
-SKILL.md 对应的 marker 区间之间。
+Sync the convention clauses maintained in _shared/conventions.md inline
+into the corresponding marker regions of each skill's SKILL.md.
 
-用法：
+Usage:
     python3 sync_conventions.py --conventions _shared/conventions.md \
         --skill-dir dicom-to-nifti --skill-dir dwi-processing ...
 
-    # 或者不传 --skill-dir，自动扫描 --root 下所有含 SKILL.md 的一级子目录
+    # Or omit --skill-dir to auto-scan all first-level subdirectories under --root that contain SKILL.md
     python3 sync_conventions.py --conventions _shared/conventions.md --root .
 
-行为：
-    - 解析 conventions.md 中每个 "## <section-id>" 段落为一条约定正文。
-    - 在目标 SKILL.md 中查找
+Behavior:
+    - Parse each "## <section-id>" section in conventions.md as one convention body.
+    - In the target SKILL.md, find
         <!-- CONVENTIONS:<section-id>:START -->
         ...
         <!-- CONVENTIONS:<section-id>:END -->
-      并把中间内容替换为最新正文（marker 本身保留）。
-    - 目标 SKILL.md 中不存在的 section-id 会被跳过并给出提示（不报错），
-      因为不是每个 skill 都需要引用每条约定。
-    - _shared/ 目录本身不会、也不应该被打进任何 skill 的分发 zip。
+      and replace the content in between with the latest body (the markers themselves are kept).
+    - section-ids not present in the target SKILL.md are skipped with a notice (not an error),
+      because not every skill needs to reference every convention.
+    - The _shared/ directory itself is not, and should not be, packed into any skill's distribution zip.
 """
 
 import argparse
@@ -33,9 +33,9 @@ from pathlib import Path
 def parse_conventions(path: Path) -> dict:
     text = path.read_text(encoding="utf-8")
     sections = {}
-    # 按 "## section-id" 切分，忽略文件顶部的说明性 HTML 注释块
+    # Split on "## section-id", ignoring the explanatory HTML comment block at the top of the file
     parts = re.split(r"^## (\S+)\s*$", text, flags=re.MULTILINE)
-    # parts[0] 是第一个 "## " 之前的内容（说明块），之后是 id, body, id, body...
+    # parts[0] is the content before the first "## " (the explanation block), followed by id, body, id, body...
     for i in range(1, len(parts), 2):
         section_id = parts[i].strip()
         body = parts[i + 1].strip()
@@ -77,12 +77,12 @@ def main():
     ap.add_argument("--conventions", required=True, type=Path)
     ap.add_argument("--skill-dir", action="append", default=[])
     ap.add_argument("--root", type=Path, default=None,
-                     help="扫描该目录下所有一级子目录的 SKILL.md")
+                     help="Scan SKILL.md in all first-level subdirectories of this directory")
     args = ap.parse_args()
 
     sections = parse_conventions(args.conventions)
     if not sections:
-        print("警告：conventions.md 中没有解析到任何 '## section-id' 段落。", file=sys.stderr)
+        print("Warning: no '## section-id' sections were parsed from conventions.md.", file=sys.stderr)
 
     targets = []
     for d in args.skill_dir:
@@ -90,20 +90,20 @@ def main():
         if p.exists():
             targets.append(p)
         else:
-            print(f"跳过：{p} 不存在", file=sys.stderr)
+            print(f"Skipped: {p} does not exist", file=sys.stderr)
     if args.root:
         targets.extend(find_skill_mds(args.root))
 
     if not targets:
-        print("没有找到任何目标 SKILL.md，检查 --skill-dir / --root 参数。", file=sys.stderr)
+        print("No target SKILL.md found; check the --skill-dir / --root arguments.", file=sys.stderr)
         sys.exit(1)
 
     for skill_md in targets:
         updated = sync_skill_md(skill_md, sections)
         if updated:
-            print(f"[更新] {skill_md}: {', '.join(updated)}")
+            print(f"[updated] {skill_md}: {', '.join(updated)}")
         else:
-            print(f"[无变化] {skill_md}")
+            print(f"[no change] {skill_md}")
 
 
 if __name__ == "__main__":

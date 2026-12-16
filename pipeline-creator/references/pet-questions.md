@@ -1,0 +1,9 @@
+# Interview questions: PET (pet-processing)
+
+Only ask this section when the study involves PET data.
+
+- **What is the tracer?** (tau e.g. AV1451, amyloid e.g. AV45/PIB, FDG, etc.) — Determines almost all other options afterwards (reference region conventions, normal ranges, composite ROI definitions all vary with the tracer).
+- **Static or dynamic acquisition?** Static SUVR is the main line (compute SUVR directly after frame alignment/averaging); dynamic data can either take an equilibrium window and degrade to static processing, or use more complex reference tissue kinetic models — which one the user needs must be asked; model-based analysis is much more complex than simple SUVR, so clarify the intent rather than deciding automatically from the shape of the data.
+- **Which reference region?** It commonly differs by tracer (e.g. amyloid often uses whole cerebellum or cerebellar gray matter, tau often uses cerebellar gray matter or supratentorial white matter); the specific choice should follow the user's protocol or the target journal's conventions — do not choose a "standard-looking" reference region for the user. A wrong reference region shifts SUVR values systematically across the board, and this is hard to see from the values themselves.
+- **Apply partial volume correction (PVC)?** Off by default (optional switch), but if the study goal involves small ROIs (e.g. entorhinal cortex), partial volume effects across tissue boundaries noticeably affect results; the user needs to decide based on ROI size and the required precision.
+- **Is there a predefined composite ROI (e.g. some AD signature composite region)?** If so, record the exact definition (the source of the member-region list, e.g. the definition from a specific paper), for later use with `--composite` in `extract_roi_suvr.py`; if not, skip — do not invent a "reasonable-looking" composite region definition on the spot.

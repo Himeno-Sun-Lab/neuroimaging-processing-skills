@@ -1,31 +1,31 @@
-# 特定纤维束重建与定量
+# Specific Fiber Bundle Reconstruction and Quantification
 
-从全脑 tractogram 中提取特定纤维束（如皮质脊髓束、弓状束、胼胝体），做沿束定量。
+Extract specific fiber bundles (e.g., corticospinal tract, arcuate fasciculus, corpus callosum) from the whole-brain tractogram and perform along-tract quantification.
 
-## 提取方式（两类）
+## Extraction methods (two kinds)
 
-### 基于 ROI 的提取
-用 include/exclude/waypoint ROI 从全脑 tractogram 筛出目标束：
+### ROI-based extraction
+Use include/exclude/waypoint ROIs to filter the target bundle out of the whole-brain tractogram:
 ```bash
 tckedit <whole_brain.tck> <bundle.tck> \
-  -include <ROI1> -include <ROI2> -exclude <排除区>
+  -include <ROI1> -include <ROI2> -exclude <exclusion region>
 ```
-- ROI 可来自传播的分区（`space-dwi_desc-<atlas>_dseg` 的特定标签），或手动/图谱定义的 waypoint。
-- ROI 是离散 mask，若需从别的空间取来，重采样用最近邻（与分区同理，连续图才用线性）。
-- 该方法依赖对目标束解剖走行的正确定义，include/exclude 的选择需有解剖依据，不同束的方案不同，向用户确认目标束和 ROI 方案，不套用一个通用模板。
+- ROIs can come from the propagated parcellation (specific labels of `space-dwi_desc-<atlas>_dseg`), or from manually/atlas-defined waypoints.
+- ROIs are discrete masks; if they must be brought in from another space, resample with nearest neighbor (same as for the parcellation; only continuous images use linear).
+- This method depends on a correct definition of the target bundle's anatomical course; include/exclude choices need an anatomical justification and differ between bundles. Confirm the target bundle and ROI scheme with the user; do not apply one generic template.
 
-### 自动分割
-若用自动纤维束分割工具（如基于深度学习的方法），按其流程；产出的束仍建议用上述 QC 目视确认，自动分割在异常解剖/病变数据上可能失效。
+### Automatic segmentation
+If using an automatic fiber bundle segmentation tool (e.g., a deep-learning-based method), follow its workflow; the resulting bundles should still be visually confirmed with the QC below, since automatic segmentation may fail on abnormal anatomy/lesioned data.
 
-## 沿束定量
-对提取的束采样标量（FA/MD 等）：
-- 全束平均：整束的平均 FA/MD，简单但丢失沿束空间信息。
-- 沿束 profile：把束按解剖位置分段，得到 FA/MD 沿束的变化曲线，对定位局部异常更敏感。
-选哪种取决于研究问题，向用户确认。
+## Along-tract quantification
+Sample scalars (FA/MD, etc.) on the extracted bundle:
+- Whole-bundle mean: mean FA/MD over the entire bundle; simple but loses along-tract spatial information.
+- Along-tract profile: divide the bundle into segments by anatomical position to get the FA/MD profile along the bundle; more sensitive for localizing focal abnormalities.
+Which one to use depends on the research question; confirm with the user.
 
 ## QC
-- 提取的束形态是否符合已知解剖（走行、起止）。
-- 病变/畸形数据中，束可能被病变打断或改道，如实记录，不强行"补全"出一条看似完整实则虚假的束。
+- Whether the extracted bundle's morphology matches known anatomy (course, origin and termination).
+- In lesioned/malformed data, the bundle may be interrupted or rerouted by the lesion; record this truthfully, and do not force a "completed" bundle that looks intact but is actually spurious.
 
-## 输出
-`sub-..._desc-<bundle>_tractography.tck` 及对应标量定量结果；束定义（ROI 方案）、定量方式记入 `meta.json`。
+## Outputs
+`sub-..._desc-<bundle>_tractography.tck` and the corresponding scalar quantification results; record the bundle definition (ROI scheme) and the quantification method in `meta.json`.

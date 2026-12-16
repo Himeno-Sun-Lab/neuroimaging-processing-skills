@@ -1,9 +1,9 @@
 {
-  "_comment": "dcm2bids 配置模板。criteria 用 DICOM header 字段（SeriesDescription/ProtocolName 等）匹配，不要用文件名。请根据 dcm2bids_helper 探查出的真实序列描述修改每个 criteria 的值。sidecarChanges 可用于补写/覆盖 sidecar 字段。",
+  "_comment": "dcm2bids configuration template. criteria match on DICOM header fields (SeriesDescription/ProtocolName, etc.), not file names. Modify each criteria value according to the actual sequence descriptions found by dcm2bids_helper. sidecarChanges can be used to add/override sidecar fields.",
 
   "descriptions": [
     {
-      "_comment_anat_t1": "结构像 T1，按你数据里真实的 SeriesDescription 修改（如 MPRAGE/BRAVO/SPGR）",
+      "_comment_anat_t1": "Structural T1; modify to match the actual SeriesDescription in your data (e.g. MPRAGE/BRAVO/SPGR)",
       "datatype": "anat",
       "suffix": "T1w",
       "criteria": { "SeriesDescription": "*MPRAGE*" }
@@ -19,13 +19,13 @@
       "criteria": { "SeriesDescription": "*FLAIR*" }
     },
     {
-      "_comment_dwi": "弥散，确认转换后 bval/bvec 生成正确",
+      "_comment_dwi": "Diffusion; confirm bval/bvec are generated correctly after conversion",
       "datatype": "dwi",
       "suffix": "dwi",
       "criteria": { "SeriesDescription": "*DWI*" }
     },
     {
-      "_comment_func_rest": "静息态 fMRI",
+      "_comment_func_rest": "Resting-state fMRI",
       "datatype": "func",
       "suffix": "bold",
       "custom_entities": "task-rest",
@@ -33,7 +33,7 @@
       "sidecarChanges": { "TaskName": "rest" }
     },
     {
-      "_comment_func_task": "任务态 fMRI，替换 <任务名>，并准备对应 events.tsv",
+      "_comment_func_task": "Task fMRI; replace <task_name> and prepare the corresponding events.tsv",
       "datatype": "func",
       "suffix": "bold",
       "custom_entities": "task-CHANGEME",
@@ -41,14 +41,14 @@
       "sidecarChanges": { "TaskName": "CHANGEME" }
     },
     {
-      "_comment_pet_tau": "tau 示踪剂（flortaucipir / AV1451）。优先用 Radiopharmaceutical 标签匹配而非序列名。trc 用化合物全称，label 内不含连字符",
+      "_comment_pet_tau": "tau tracer (flortaucipir / AV1451). Prefer matching on the Radiopharmaceutical tag rather than the sequence name. trc uses the full compound name, with no hyphens inside the label",
       "datatype": "pet",
       "suffix": "pet",
       "custom_entities": "trc-tau18FAV1451",
       "criteria": { "Radiopharmaceutical": "*AV1451*" }
     },
     {
-      "_comment_pet_amyloid": "amyloid 示踪剂（florbetapir / AV45，或 PIB 用 trc-beta11CPIB）",
+      "_comment_pet_amyloid": "amyloid tracer (florbetapir / AV45; for PIB use trc-beta11CPIB)",
       "datatype": "pet",
       "suffix": "pet",
       "custom_entities": "trc-beta18FAV45",

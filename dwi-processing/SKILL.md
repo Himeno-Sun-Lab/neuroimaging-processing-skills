@@ -1,178 +1,178 @@
 ---
 name: dwi-processing
-description: 用 MRtrix3 做弥散成像（DWI/DTI）完整处理与结构连接分析。触发词：DWI/DTI 处理、弥散预处理、eddy/topup、去噪、纤维追踪/tractography、CSD/FOD、结构连接/connectome、FA/MD/AD/RD、纤维束重建、SIFT2。含预处理（去噪、去 Gibbs、topup/eddy、偏置场校正）、CSD、概率追踪（iFOD2+ACT+SIFT2）、连接矩阵、张量标量图、特定纤维束定量。消费 cross-modal-registration 传播到 DWI 空间的分区作连接组节点。与 cross-modal-registration 是往返关系：本 skill 先预处理产出 mean b0 供配准，配准传回分区后本 skill 再建连接矩阵——用户要求"DWI 一路做到连接矩阵"时，中间需穿插配准步骤。
+description: "Complete diffusion imaging (DWI/DTI) processing and structural connectivity analysis with MRtrix3. Triggers: DWI/DTI processing, diffusion preprocessing, eddy/topup, denoising, fiber tracking/tractography, CSD/FOD, structural connectivity/connectome, FA/MD/AD/RD, fiber bundle reconstruction, SIFT2. Covers preprocessing (denoising, Gibbs removal, topup/eddy, bias field correction), CSD, probabilistic tractography (iFOD2+ACT+SIFT2), connectivity matrices, tensor scalar maps, and specific fiber bundle quantification. Consumes the parcellation propagated into DWI space by cross-modal-registration as connectome nodes. Round-trip relationship with cross-modal-registration: this skill first preprocesses and produces a mean b0 for registration; after registration returns the parcellation, this skill builds the connectivity matrix. When the user asks to \"take DWI all the way to a connectivity matrix\", a registration step must be inserted in between."
 ---
 
-# DWI 处理（预处理、追踪、连接组、标量与纤维束）
+# DWI Processing (Preprocessing, Tractography, Connectome, Scalars, and Bundles)
 
-用 MRtrix3 从 BIDS 原始 DWI 走到结构连接矩阵、张量标量图和特定纤维束定量。
+Use MRtrix3 to go from BIDS raw DWI to structural connectivity matrices, tensor scalar maps, and specific fiber bundle quantification.
 
-## 附带脚本（scripts/）
+## Bundled scripts (scripts/)
 
-本 skill 把 references 里的命令固化为可直接调用的脚本，优先用脚本、不逐条手敲（脚本内已处理顺序、参数校验、缺失即报错、BIDS 命名、meta.json 记录与 status.tsv）。每个脚本 `--help` 或读脚本头有用法。
+This skill packages the commands from references into directly callable scripts. Prefer the scripts over typing commands one by one (the scripts already handle ordering, parameter validation, erroring out on missing values, BIDS naming, meta.json recording, and status.tsv). Each script documents its usage via `--help` or in its header.
 
-| 脚本 | 阶段 | 作用 |
+| Script | Stage | Purpose |
 |---|---|---|
-| `prepare_pe_params.py` | 1 | 从 BIDS JSON 取 `PhaseEncodingDirection`/`TotalReadoutTime`；**缺相位编码方向即报错不猜** |
-| `preprocess_dwi.sh` | 1 | 去噪→去 Gibbs→dwifslpreproc(topup/eddy)→偏置场→脑掩膜+mean b0（有无反相编码自动分支） |
-| `estimate_fod.sh` | 2 | 按 shell 结构自动选 tournier+csd（单壳）或 dhollander+msmt_csd+mtnormalise（多壳） |
-| `run_tractography.sh` | 2 | 5tt(ACT)→变换到 DWI(线性)→iFOD2 追踪→SIFT2；`--select N` 必填 |
-| `build_connectome.sh` | 2 | tck2connectome（SIFT2 加权、对称、去对角）+ 空节点 QC |
-| `dwi_scalars.sh` | 2 | 低 b shell→dwi2tensor→FA/MD/AD/RD（多壳自动只取低 b） |
+| `prepare_pe_params.py` | 1 | Reads `PhaseEncodingDirection`/`TotalReadoutTime` from the BIDS JSON; **errors out on a missing phase-encoding direction instead of guessing** |
+| `preprocess_dwi.sh` | 1 | Denoising -> Gibbs removal -> dwifslpreproc (topup/eddy) -> bias field -> brain mask + mean b0 (automatic branching on presence/absence of reverse phase encoding) |
+| `estimate_fod.sh` | 2 | Automatically selects tournier+csd (single-shell) or dhollander+msmt_csd+mtnormalise (multi-shell) based on shell structure |
+| `run_tractography.sh` | 2 | 5tt (ACT) -> transform to DWI (linear) -> iFOD2 tracking -> SIFT2; `--select N` is required |
+| `build_connectome.sh` | 2 | tck2connectome (SIFT2-weighted, symmetric, zero diagonal) + empty-node QC |
+| `dwi_scalars.sh` | 2 | Low-b shell -> dwi2tensor -> FA/MD/AD/RD (multi-shell data automatically uses only low b) |
 
-脚本里的 Python 解释器用 `$PYTHON`（默认 `python3`，仅用标准库）；如项目约定专用环境，把 `PYTHON` 指向该环境的 python 可执行文件。纤维束提取（bundles）因 ROI 方案随目标束而异、需逐例确认，未固化为脚本，按 `references/bundles.md` 用 `tckedit` 手工进行。
+The Python interpreter in the scripts is `$PYTHON` (default `python3`, standard library only); if the project's convention specifies a dedicated environment, point `PYTHON` at that environment's python executable. Bundle extraction is not packaged as a script, because the ROI scheme varies with the target bundle and must be confirmed case by case; do it manually with `tckedit` following `references/bundles.md`.
 
-## 与 cross-modal-registration 的时序（关键，先读）
+## Timing relative to cross-modal-registration (critical, read first)
 
-本 skill 与 `cross-modal-registration` 不是简单上下游，而是**三段式往返**，务必按此顺序，不要指望一次跑完：
+This skill and `cross-modal-registration` are not a simple upstream/downstream pair but a **three-stage round trip**. Always follow this order; do not expect to finish in a single run:
 
-1. **本 skill 阶段一 · 预处理**：从 BIDS 原始 DWI 做去噪→去 Gibbs→topup→eddy→偏置场校正，产出预处理后的 DWI 和 **mean b0**。
-2. **cross-modal-registration**：用阶段一产出的 mean b0 做 T1→DWI 配准，把 `t1-t2-structural-processing` 的分区传播到 DWI 空间，产出 `space-dwi_desc-<atlas>_dseg.nii.gz`。（配准必须用预处理后的 DWI——未校正数据上配准会去补偿本该由 eddy/topup 解决的畸变。）
-3. **本 skill 阶段二 · 追踪与连接**：用预处理后的 DWI 做 CSD、追踪、标量拟合；用配准传播回的 `space-dwi` 分区做连接矩阵。
+1. **This skill, stage 1 - preprocessing**: from BIDS raw DWI, run denoising -> Gibbs removal -> topup -> eddy -> bias field correction, producing the preprocessed DWI and the **mean b0**.
+2. **cross-modal-registration**: use the mean b0 from stage 1 for T1->DWI registration, propagate the `t1-t2-structural-processing` parcellation into DWI space, and produce `space-dwi_desc-<atlas>_dseg.nii.gz`. (Registration must use the preprocessed DWI - registering on uncorrected data would try to compensate for distortions that eddy/topup should have resolved.)
+3. **This skill, stage 2 - tractography and connectivity**: use the preprocessed DWI for CSD, tractography, and scalar fitting; use the `space-dwi` parcellation propagated back by registration to build the connectivity matrix.
 
-数据在各 skill 间通过 BIDS derivatives 文件传递（读对方产出的数据文件是正常数据流）。若用户一次性要求"处理 DWI 到连接矩阵"，需说明中间必须穿插配准步骤，按此三段推进，不要跳过配准直接用未对齐的分区。
+Data passes between skills via BIDS derivatives files (reading another skill's output data files is the normal data flow). If the user asks in one go to "process DWI to a connectivity matrix", explain that a registration step must be inserted in between, proceed through these three stages, and do not skip registration and use an unaligned parcellation.
 
-## 核心原则（务必遵守）
+## Core principles (must follow)
 
 1. <!-- CONVENTIONS:missing-parameter-principle:START -->
-**关键参数缺失时，询问用户或明确返回"缺失"，不得使用固定值代替。** 除非该值是领域内公认的惯例（如"多数扫描仪默认交错采集顺序"这类有据可查的标准约定），否则一律不得为了让流程跑通而临时填一个数字、选一个方向、编一个默认路径。使用惯例值时需在输出中明确注明"按惯例假设"，让下游和用户都能看到这是假设而非实测值。宁可中断当前病例、记入待处理清单并询问，也不能悄悄用猜测值继续——这类静默填值最危险，因为下游分析结果会看起来正常却是错的，而且很难被事后发现。所有"从协议/原始数据补齐"的表述，均指"查得到就用查到的值；查不到就问用户或标记缺失"，不是"查不到就估一个"。
+**When a key parameter is missing, ask the user or explicitly return "missing"; never substitute a fixed value.** Unless the value is a recognized convention in the field (a documented standard convention such as "most scanners default to interleaved acquisition order"), never fill in a number, pick a direction, or invent a default path ad hoc just to make the pipeline run. When a conventional value is used, explicitly note "assumed by convention" in the output so that downstream steps and the user can see it is an assumption rather than a measured value. It is better to stop the current case, add it to the pending list and ask than to quietly continue with a guessed value -- this kind of silent filling is the most dangerous, because downstream analysis results will look normal yet be wrong, and it is very hard to discover afterwards. Every phrase of the form "fill in from the protocol/raw data" means "if it can be looked up, use the value found; if not, ask the user or flag it as missing", not "if it cannot be found, estimate one".
 <!-- CONVENTIONS:missing-parameter-principle:END -->
-2. **预处理步骤顺序不可乱。** 去噪（dwidenoise）必须在最前、在任何会改变噪声分布的操作（如 Gibbs 去除、eddy 插值）之前，否则去噪的噪声模型假设被破坏。完整顺序见 `references/preprocessing.md`，不要为图省事跳步或调换顺序。
-3. **模型按数据的 shell 结构选择，不猜。** 单壳与多壳数据用不同的响应函数估计和 CSD（单壳单组织 vs 多壳多组织 MSMT-CSD）；张量拟合（FA/MD）只在低 b 值有效，多壳数据必须先提取低 b shell 再拟合，不能对全部 shell 直接拟合张量。数据的 b 值结构不明时先探查确认，不要默认按单壳或多壳处理。见 `references/tractography.md` 和 `references/scalar-metrics.md`。
-4. **概率追踪结果有固有随机性，参数必须完整记录。** 概率追踪每次运行结果不完全相同。必须记录 streamline 数量、追踪算法与全部参数、SIFT/SIFT2 设置、随机种子（如工具支持），写入日志，使结果可解释、可复现说明。不得只报告一个连接矩阵而不记录其生成参数。
-5. **QC 不通过不放行。** 预处理后（eddy 质控、FOD 合理性）、追踪后（streamline 空间分布）、连接矩阵（是否有异常空行/离群）都要 QC，未通过不交给下游或写入正式 derivatives。见各 `references/*.md` 的 QC 要点。
-6. **重采样按数据类型选插值方法。**
+2. **The preprocessing step order must not be changed.** Denoising (dwidenoise) must come first, before any operation that alters the noise distribution (e.g., Gibbs removal, eddy interpolation); otherwise the noise-model assumptions of denoising are violated. See `references/preprocessing.md` for the full order; do not skip or reorder steps for convenience.
+3. **Choose the model according to the data's shell structure; do not guess.** Single-shell and multi-shell data use different response function estimation and CSD (single-shell single-tissue vs multi-shell multi-tissue MSMT-CSD); tensor fitting (FA/MD) is only valid at low b-values, so multi-shell data must have the low-b shell extracted before fitting - never fit the tensor directly to all shells. When the data's b-value structure is unclear, probe and confirm it first; do not default to treating it as single-shell or multi-shell. See `references/tractography.md` and `references/scalar-metrics.md`.
+4. **Probabilistic tractography results have inherent randomness; parameters must be recorded in full.** Each probabilistic tractography run gives slightly different results. You must record the streamline count, the tracking algorithm and all its parameters, SIFT/SIFT2 settings, and the random seed (if the tool supports it) in the log, so that results are interpretable and reproducibly described. Never report a connectivity matrix without recording the parameters that generated it.
+5. **No release without passing QC.** QC is required after preprocessing (eddy QC, FOD plausibility), after tractography (streamline spatial distribution), and on the connectivity matrix (abnormal empty rows/outliers); anything that fails is not handed downstream or written to the official derivatives. See the QC points in each `references/*.md`.
+6. **Choose the interpolation method for resampling by data type.**
 <!-- CONVENTIONS:interpolation-methods:START -->
-**插值方法由被重采样数据的类型决定，与目标空间（DWI/PET/fMRI/标准空间）无关。** 目标空间只影响用哪种配准，不影响插值方法。重采样任何数据前先判断它属于哪类：
-- **离散标签图/分区、二值 mask/ROI**（如 `aparc+aseg`、传播的 dseg、病变 mask、纤维束 ROI）：用**最近邻**（ANTs `NearestNeighbor` / FSL `nearestneighbour`）。线性/样条会在边界产生不存在的中间标签值，破坏离散性。
-- **连续强度图**（T1、mean b0、mean BOLD 等）：用**线性或样条**（`Linear`/`BSpline` / `trilinear`/`spline`），不得用最近邻（会产生阶梯伪影）。
-- **组织概率图**（灰/白质/CSF 概率）：用线性/样条，且**重采样后必须重新归一化**使各类别概率和为 1。
-- **PET 定量图**（SUVR 等）：用**线性**，避免 BSpline 的过冲影响定量。
-两个工具的默认插值都不是最近邻，**必须显式指定**，不要依赖默认值。二值 mask 若为下游需要而故意用"线性+阈值"平滑边界，属需用户确认的分析选择，不是默认行为，须在日志注明。
+**The interpolation method is determined by the type of the data being resampled, independent of the target space (DWI/PET/fMRI/standard space).** The target space only affects which registration is used, not the interpolation method. Before resampling any data, first determine which category it belongs to:
+- **Discrete label maps/parcellations, binary masks/ROIs** (e.g. `aparc+aseg`, propagated dseg, lesion masks, fiber bundle ROIs): use **nearest neighbor** (ANTs `NearestNeighbor` / FSL `nearestneighbour`). Linear/spline interpolation produces nonexistent intermediate label values at boundaries, destroying discreteness.
+- **Continuous intensity images** (T1, mean b0, mean BOLD, etc.): use **linear or spline** (`Linear`/`BSpline` / `trilinear`/`spline`); do not use nearest neighbor (it produces staircase artifacts).
+- **Tissue probability maps** (GM/WM/CSF probabilities): use linear/spline, and **renormalize after resampling** so the class probabilities sum to 1.
+- **PET quantitative maps** (SUVR, etc.): use **linear**, to avoid BSpline overshoot affecting quantification.
+Neither tool's default interpolation is nearest neighbor, so it **must be specified explicitly**; do not rely on defaults. Deliberately using "linear + threshold" on a binary mask to smooth its boundary for downstream needs is an analysis choice requiring user confirmation, not default behavior, and must be noted in the log.
 <!-- CONVENTIONS:interpolation-methods:END -->
-   本 skill 涉及的具体应用：5tt 图（连续概率）配到 DWI 空间用线性；FA/MD（连续）如需到标准空间用线性/样条；纤维束 ROI（离散）用最近邻。详见对应 `references/*.md`。
+   Specific applications in this skill: the 5tt image (continuous probabilities) is registered to DWI space with linear interpolation; FA/MD (continuous) use linear/spline if they need to go to standard space; fiber bundle ROIs (discrete) use nearest neighbor. See the corresponding `references/*.md` for details.
 
-## 长任务监控
+## Long-task monitoring
 
 <!-- CONVENTIONS:long-task-monitoring:START -->
-对耗时很长的处理步骤（如 recon-all、fMRIPrep、eddy、tractography，动辄数十分钟到数小时），不能启动后就不管、直到结束才发现出错。应在运行期间做间隔检查（heartbeat/进度监控），及时发现卡死或异常：定期查看该步骤的日志/输出是否仍在推进（如日志有新行、临时输出在增长、进程存活），而非仅在结束时判断成败。发现长时间无进展（超过该步骤合理预期而输出/日志停滞）时，判定为疑似卡死，记入 `*_status.tsv`（如标 `stalled` 或 `needs_review`）并提示用户，而不是无限等待。间隔阈值按步骤合理耗时设定，缺少依据时询问用户或用保守值并注明。批量场景下由 `batch-queue-management` 统一监控各作业的存活与进度，单 skill 内则对其长任务步骤做基本的进度检查。
+For very long processing steps (e.g. recon-all, fMRIPrep, eddy, tractography, which often take tens of minutes to hours), do not start them and walk away, only discovering errors at the end. Perform periodic checks while running (heartbeat/progress monitoring) to catch hangs or anomalies promptly: regularly check whether the step's log/outputs are still progressing (e.g. new log lines, growing temporary outputs, process alive), rather than judging success only at the end. When there is no progress for a long time (outputs/logs stalled beyond what is reasonable for that step), treat it as a suspected hang, record it in `*_status.tsv` (e.g. mark `stalled` or `needs_review`) and notify the user, instead of waiting indefinitely. Set the check interval threshold according to the step's reasonable runtime; when there is no basis for it, ask the user or use a conservative value and note it. In batch scenarios `batch-queue-management` monitors the liveness and progress of all jobs centrally; within a single skill, do basic progress checks on its long-task steps.
 <!-- CONVENTIONS:long-task-monitoring:END -->
 
-## 工具链确认与项目配置
+## Toolchain check and project configuration
 
 <!-- CONVENTIONS:toolchain-check:START -->
-**每个 skill 在某项目第一次运行相关处理时，先向用户确认将要用到的工具链，并把确认结果固化为项目配置文件，供后续所有对话查阅、不再重复询问。**
+**The first time each skill runs the relevant processing on a project, first confirm with the user the toolchain to be used, and persist the confirmed result as a project configuration file, so all later conversations can look it up instead of asking again.**
 
-判断是否"首次"的依据是项目根目录下的配置文件 `.neuroimaging-tools.yaml` 是否存在且包含本 skill 所需工具的条目：
-- **存在且完整** → 直接读取其中记录的环境和工具路径使用，不再询问。
-- **不存在或缺本 skill 所需条目** → 进入首次确认流程（见下），确认后写入/补全该文件。
+Whether it is the "first time" is determined by whether the configuration file `.neuroimaging-tools.yaml` exists in the project root and contains entries for the tools this skill needs:
+- **Exists and complete** → read and use the environment and tool paths recorded there directly; do not ask again.
+- **Missing, or lacking entries this skill needs** → enter the first-time confirmation flow (below), and after confirmation write/complete the file.
 
-首次确认流程：
-1. 列出本 skill 将用到的工具链（如 FreeSurfer、MRtrix3、ANTs、FSL、fMRIPrep、dcm2niix、Snakemake、Nilearn 等，按 skill 而定），向用户确认它们的位置/版本。用"工具可用性与本地文档"原则核实实际可用性（查 `--version`/`--help`，不猜）。
-2. **特别确认 Python 环境的位置**：明确使用哪个 Python 环境，**默认使用专用的 conda/mamba 环境**；**不要在系统 Python、Homebrew Python、或 FSL 自带 Python 下运行**本套流程的 Python 代码（这些环境的包版本可能与流程要求冲突、或污染 FSL 自身依赖），除非用户主动明确要求用某个特定解释器。若探测到当前默认 python 指向系统/brew/FSL 的解释器，提醒用户并请其指定专用 conda/mamba 环境。
-3. 把确认好的、skill 间共通的环境与工具设置写入项目根目录 `.neuroimaging-tools.yaml`（conda 环境名/路径、各工具可执行文件位置与版本、容器镜像、硬件/资源设置等），并在项目的 `CLAUDE.md`（或 `AGENT.md`，若项目用该约定）中加一段说明，指向该 yaml 并注明"已确认的工具链不要重复询问"，使后续任何新对话都能自动获知。
+First-time confirmation flow:
+1. List the toolchain this skill will use (e.g. FreeSurfer, MRtrix3, ANTs, FSL, fMRIPrep, dcm2niix, Snakemake, Nilearn, etc., depending on the skill) and confirm their locations/versions with the user. Verify actual availability following the "tool availability and local docs" principle (check `--version`/`--help`; do not guess).
+2. **Specifically confirm the location of the Python environment**: make explicit which Python environment is used; **by default use a dedicated conda/mamba environment**; **do not run** this pipeline's Python code **under the system Python, Homebrew Python, or FSL's bundled Python** (package versions in those environments may conflict with the pipeline's requirements, or pollute FSL's own dependencies), unless the user explicitly asks for a specific interpreter. If the current default python is detected to point to a system/brew/FSL interpreter, warn the user and ask them to specify a dedicated conda/mamba environment.
+3. Write the confirmed environment and tool settings shared across skills into `.neuroimaging-tools.yaml` in the project root (conda environment name/path, executable location and version of each tool, container images, hardware/resource settings, etc.), and add a short note to the project's `CLAUDE.md` (or `AGENT.md`, if the project uses that convention) pointing to this yaml and stating "do not ask again about the confirmed toolchain", so any later new conversation picks it up automatically.
 
-配置文件是 skill 间共享的单一数据源：一个 skill 首次确认并写入后，其它 skill 直接复用其中共通的条目（如 Python 环境、FSL/ANTs 路径），只需补充自己特有的工具。任何一项与记录不符或工具实际不可用时，按"工具可用性与本地文档"原则处理并提示用户更新配置，不静默使用不符的环境。
+The configuration file is the single source of truth shared across skills: once one skill has confirmed and written it for the first time, other skills directly reuse the shared entries (e.g. Python environment, FSL/ANTs paths) and only need to add their own specific tools. Whenever any item does not match the record or a tool is actually unavailable, handle it following the "tool availability and local docs" principle and prompt the user to update the configuration; do not silently use a mismatched environment.
 <!-- CONVENTIONS:toolchain-check:END -->
 
-## 工具可用性与本地文档
+## Tool availability and local documentation
 
 <!-- CONVENTIONS:prefer-local-tool-docs:START -->
-当已有工具无法按需求使用时（报错、版本不符、依赖缺失、参数不被识别等），**优先查询该工具的本地帮助文档与自带信息**（如 `--help`/`-h`、`man`、`--version`、工具自带的 usage/文档、已安装的 README），据此判断正确用法和当前环境下的实际能力——**不要依托训练知识或网络搜索去猜测**某个参数、版本行为或用法（训练知识可能过时，网络信息可能与本地实际安装的版本不符，猜测会导致用错参数或误判能力）。只有在通过本地帮助文档确认该工具在当前环境下**确实无法**满足需求后，才向用户反馈：说明具体问题（哪个工具、什么版本、缺什么依赖、哪个功能不可用），并给出推荐的解决方案（如升级到某版本、安装某依赖、改用某替代方案），供用户决定。不擅自用猜测的用法硬跑、也不静默降级。
+When an existing tool cannot be used as needed (errors, version mismatch, missing dependencies, unrecognized parameters, etc.), **first consult the tool's local help docs and built-in information** (e.g. `--help`/`-h`, `man`, `--version`, the tool's own usage/docs, installed READMEs), and use them to determine the correct usage and the actual capabilities in the current environment -- **do not rely on training knowledge or web searches to guess** a parameter, version behavior or usage (training knowledge may be outdated, web information may not match the locally installed version, and guessing leads to wrong parameters or misjudged capabilities). Only after confirming through the local help docs that the tool **really cannot** meet the need in the current environment, report to the user: explain the specific problem (which tool, which version, which dependency is missing, which feature is unavailable) and give a recommended solution (e.g. upgrade to a certain version, install a certain dependency, switch to a certain alternative) for the user to decide. Do not force a run with guessed usage, and do not silently downgrade.
 <!-- CONVENTIONS:prefer-local-tool-docs:END -->
 
-## 输入契约（BIDS raw）
+## Input contract (BIDS raw)
 
 <!-- CONVENTIONS:bids-input-contract:START -->
-**处理类 skill（`t1-t2-structural-processing` / `dwi-processing` / `pet-processing` / `fmri-processing` / `cross-modal-registration`）的原始输入必须来自 `dicom-to-nifti` 产出的 BIDS raw，不得在本 skill 内私自把 DICOM 转成 NIfTI 绕过 BIDS 层。** 这条与 `bids-output-contract` 配对：一个负责产出规范 raw，其余负责只从规范 raw 消费。
+**The raw input of processing skills (`t1-t2-structural-processing` / `dwi-processing` / `pet-processing` / `fmri-processing` / `cross-modal-registration`) must come from the BIDS raw produced by `dicom-to-nifti`; a skill must not privately convert DICOM to NIfTI itself and bypass the BIDS layer.** This pairs with `bids-output-contract`: one is responsible for producing well-formed raw data, the others consume only from well-formed raw data.
 
-**适用范围（重要，避免把轻量使用卡死）**：本约定针对**从 DICOM 起步**或**已有一个 BIDS 数据集在多 skill 间流转**的情形——此时转换必须走 `dicom-to-nifti`，且不得只处理手头有的模态而把别的留在 BIDS 之外。判据是"**有没有 DICOM 要转 / 是不是在一条 BIDS 流水线里**"，不是"文件名像不像 BIDS"。若用户只是**临时**递来一个（或几个）已有的 NIfTI 让某个 skill 单独跑一下（如"把这个 T1 分个区""给这两幅图配个准"），既不涉及 DICOM 转换、也不要求纳入某个 BIDS 数据集，则**直接处理即可，属正常轻量用法，不必强套 dcm2bids/conversion_status 全套仪式**；只需做到：(a) 不臆造缺失的元数据（缺就问或标缺失，见 `missing-parameter-principle`）、(b) 在输出里注明输入不是来自标准 BIDS raw。换言之，这条堵的是"有 DICOM/有流水线却私自绕过"，不是给一次性小任务强加流程负担。
+**Scope (important, so lightweight use is not blocked)**: this convention targets cases that **start from DICOM** or where **an existing BIDS dataset flows across multiple skills** -- in those cases conversion must go through `dicom-to-nifti`, and you must not process only the modalities at hand while leaving others outside BIDS. The criterion is "**is there DICOM to convert / is this inside a BIDS pipeline**", not "does the filename look like BIDS". If the user just **ad hoc** hands over one (or a few) existing NIfTI files for a single skill to run on (e.g. "parcellate this T1", "register these two images"), involving neither DICOM conversion nor inclusion in a BIDS dataset, then **just process them directly -- this is normal lightweight use, and the full dcm2bids/conversion_status ritual need not be forced on it**; only make sure to: (a) not fabricate missing metadata (if missing, ask or flag it as missing; see `missing-parameter-principle`), and (b) note in the output that the input did not come from standard BIDS raw. In other words, this rule blocks "privately bypassing when there is DICOM/a pipeline", not imposing process overhead on one-off small tasks.
 
-开工前的**输入前置检查**（缺失即停，不得跳过）：
-1. 确认本 skill 所需模态的 BIDS raw 存在：`<BIDS根>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/` 下有对应的 `*.nii.gz` 及其 sidecar（DWI 另需 `.bval/.bvec`），并核对 `sourcedata/conversion_status.tsv` 中该被试/模态状态为 `done`。
-2. **若所需模态的 raw 不在 BIDS 里**：回到 `dicom-to-nifti` 把该模态补转进 BIDS（更新 `conversion_status.tsv`），再回来处理。**严禁**为了"先跑通"而临时用 `dcm2niix`/自制脚本把 DICOM 直接转进工作区——这会造成 raw 只有部分模态进 BIDS、数据集不一致、不可复核。也不得只处理手头已有的模态而默默把缺的模态留在 BIDS 之外。
-3. 状态为 `needs_review`/`failed` 的模态按其性质处理（人工确认 / 排错重转），不要拿半成品或存疑数据往下跑。
+**Input precondition checks** before starting (stop on anything missing; do not skip):
+1. Confirm the BIDS raw for the modalities this skill needs exists: under `<BIDS root>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/` there are the corresponding `*.nii.gz` files and their sidecars (DWI also needs `.bval/.bvec`), and check that the status of this subject/modality in `sourcedata/conversion_status.tsv` is `done`.
+2. **If the raw data for a needed modality is not in BIDS**: go back to `dicom-to-nifti` to convert that modality into BIDS (updating `conversion_status.tsv`), then come back to process. **Strictly forbidden**: converting DICOM directly into the working area with ad hoc `dcm2niix`/home-made scripts just to "get it running first" -- this leaves only some modalities of the raw data in BIDS, making the dataset inconsistent and unverifiable. Also do not process only the modalities already at hand while silently leaving the missing ones outside BIDS.
+3. Handle modalities whose status is `needs_review`/`failed` according to their nature (manual confirmation / troubleshoot and reconvert); do not push half-finished or questionable data downstream.
 
-**输出布局**：处理产物一律写入 `derivatives/<skill-name>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/`（BIDS-Derivatives 命名，derivatives 根目录含带 `GeneratedBy` 的 `dataset_description.json`）。不得把 raw、中间、最终产物混在一个扁平 `work/` 目录，也不得把衍生 NIfTI 回写进 raw 的 `sub-` 目录污染原始数据。纯中间/临时文件放该 skill 自己的 `derivatives/<skill>/sub-.../work/`（或独立 scratch 区），最终交付物用 BIDS-Derivatives 命名与目录。
+**Output layout**: processing outputs always go to `derivatives/<skill-name>/sub-<label>[/ses-<label>]/{anat,dwi,pet,func}/` (BIDS-Derivatives naming; the derivatives root contains a `dataset_description.json` with `GeneratedBy`). Do not mix raw, intermediate and final outputs in one flat `work/` directory, and do not write derived NIfTI back into the raw `sub-` directories, polluting the raw data. Pure intermediate/temporary files go in the skill's own `derivatives/<skill>/sub-.../work/` (or a separate scratch area); final deliverables use BIDS-Derivatives naming and directories.
 
-**偏离须显式获批**：确无 DICOM、只拿到第三方散装 NIfTI 等特殊情况下要偏离本约定，先向用户说明并取得同意，并在 `sourcedata/` 的状态文件里注明数据来源与偏离原因，不静默走捷径。
+**Deviations require explicit approval**: in special cases such as having no DICOM at all, only loose third-party NIfTI, if you need to deviate from this convention, first explain to the user and get consent, and record the data source and the reason for the deviation in the status file under `sourcedata/`; do not silently take shortcuts.
 <!-- CONVENTIONS:bids-input-contract:END -->
 
-## 前置检查
+## Prerequisite checks
 
 ```bash
 mrconvert -version      # MRtrix3
-dwifslpreproc           # MRtrix3 封装，底层调用 FSL topup/eddy
-flirt -version          # FSL（eddy/topup 依赖）
+dwifslpreproc           # MRtrix3 wrapper; calls FSL topup/eddy underneath
+flirt -version          # FSL (required by eddy/topup)
 ```
 
-确认上游输入：`dicom-to-nifti` 产出的 BIDS DWI（`dwi.nii.gz` + `.bval`/`.bvec` + `.json`，且 `.json` 含 `PhaseEncodingDirection`、`TotalReadoutTime`——topup/eddy 必需，缺失按核心原则第 1 条询问或标记，不猜测）。若采集了反相位编码 b0（`dir-<label>` 命名），一并确认可用于 topup。
+Confirm the upstream input: BIDS DWI produced by `dicom-to-nifti` (`dwi.nii.gz` + `.bval`/`.bvec` + `.json`, where the `.json` contains `PhaseEncodingDirection` and `TotalReadoutTime` - both required by topup/eddy; if missing, ask or mark as missing per core principle 1, do not guess). If reverse phase-encoding b0s were acquired (`dir-<label>` naming), also confirm they are usable for topup.
 
-**多线程加速**：MRtrix3 命令普遍支持 `-nthreads <N>` 指定线程数（dwidenoise、dwi2fod、tckgen、tcksift2 等，其中追踪 tckgen 最耗时、并行收益最大）。FSL eddy 支持多线程（`OMP_NUM_THREADS`）及 GPU 版（`eddy_cuda`，若环境有 GPU 可大幅加速）。实际可用选项/GPU 是否可用以本地各工具的 `--help` 与环境为准（按"工具可用性与本地文档"原则确认，不凭记忆）。批量时单任务线程数与并行被试数的权衡见 `batch-queue-management`。
+**Multithreading**: MRtrix3 commands generally support `-nthreads <N>` to set the thread count (dwidenoise, dwi2fod, tckgen, tcksift2, etc.; tckgen tracking is the most time-consuming and benefits most from parallelism). FSL eddy supports multithreading (`OMP_NUM_THREADS`) and a GPU version (`eddy_cuda`, which can give a large speed-up if a GPU is available). The options actually available and whether a GPU can be used are determined by each tool's local `--help` and the environment (confirm per the "Tool availability and local documentation" principle, not from memory). For the trade-off between per-job thread count and number of subjects run in parallel in batch mode, see `batch-queue-management`.
 
-## 标准流程
+## Standard workflow
 
-### 阶段一：预处理
+### Stage 1: Preprocessing
 
-去噪 → 去 Gibbs → topup（有反相编码时）→ eddy → 偏置场校正 → 生成 mean b0。用 `scripts/preprocess_dwi.sh` 一步跑完（内部按 `prepare_pe_params.py` 取 PE/读出时间，有无反相编码 b0 自动走 topup 或仅 eddy 分支并告警）；详细命令、顺序与 QC 见 `references/preprocessing.md`。产出预处理后 DWI 与 mean b0，供配准使用。
+Denoising -> Gibbs removal -> topup (when reverse phase encoding is available) -> eddy -> bias field correction -> mean b0 generation. Run it all in one step with `scripts/preprocess_dwi.sh` (internally it uses `prepare_pe_params.py` to obtain PE direction/readout time, and depending on whether a reverse phase-encoding b0 is available it automatically takes the topup branch or the eddy-only branch with a warning); see `references/preprocessing.md` for detailed commands, order, and QC. Produces the preprocessed DWI and mean b0 for registration.
 
 ```bash
 scripts/preprocess_dwi.sh <raw_dwi.nii.gz> <deriv_root> <sub-label> [--rpe-b0 <b0>] [--nthreads N]
 ```
 
-### （穿插）cross-modal-registration
+### (Interleaved) cross-modal-registration
 
-由 `cross-modal-registration` 用 mean b0 完成 T1→DWI 配准与分区传播（见"时序"一节）。本 skill 在此暂停，待其产出 `space-dwi_desc-<atlas>_dseg.nii.gz` 后继续。
+`cross-modal-registration` performs T1->DWI registration and parcellation propagation using the mean b0 (see the "Timing" section). This skill pauses here and resumes once it has produced `space-dwi_desc-<atlas>_dseg.nii.gz`.
 
-### 阶段二：CSD、追踪、连接、标量、纤维束
+### Stage 2: CSD, tractography, connectivity, scalars, bundles
 
-1. **响应函数 + CSD**：`scripts/estimate_fod.sh <preproc_dwi> <mask> <outdir> <prefix>` 按 shell 结构自动选算法估 FOD。见 `references/tractography.md`。
-2. **纤维追踪**：`scripts/run_tractography.sh --fod <wmfod.mif> --ref <meanb0> --select <N> --aparc <aparc+aseg> --transform <T1→DWI仿射> --outdir <d> --prefix <sub>`——iFOD2+ACT+SIFT2；5tt 从 T1/FreeSurfer 生成并用配准变换（线性插值）对齐到 DWI 空间，`--select` 必填。见 `references/tractography.md`。
-3. **连接矩阵**：`scripts/build_connectome.sh --tck <tracks> --weights <sift2> --dseg <space-dwi_desc-<atlas>_dseg> --out <connectome.tsv>`——SIFT2 加权、对称、去对角，附空节点 QC。见 `references/connectome.md`。
-4. **张量标量图**：`scripts/dwi_scalars.sh <preproc_dwi> <mask> <outdir> <prefix>`——低 b shell 拟合张量得 FA/MD/AD/RD（多壳自动取低 b）。见 `references/scalar-metrics.md`。
-5. **特定纤维束**：从全脑 tractogram 用 ROI 提取或自动分割，做沿束定量（ROI 方案逐例确认，用 `tckedit` 手工进行）。见 `references/bundles.md`。
+1. **Response function + CSD**: `scripts/estimate_fod.sh <preproc_dwi> <mask> <outdir> <prefix>` automatically selects the algorithm based on shell structure to estimate the FOD. See `references/tractography.md`.
+2. **Fiber tracking**: `scripts/run_tractography.sh --fod <wmfod.mif> --ref <meanb0> --select <N> --aparc <aparc+aseg> --transform <T1->DWI affine> --outdir <d> --prefix <sub>` - iFOD2+ACT+SIFT2; the 5tt is generated from T1/FreeSurfer and aligned to DWI space with the registration transform (linear interpolation); `--select` is required. See `references/tractography.md`.
+3. **Connectivity matrix**: `scripts/build_connectome.sh --tck <tracks> --weights <sift2> --dseg <space-dwi_desc-<atlas>_dseg> --out <connectome.tsv>` - SIFT2-weighted, symmetric, zero diagonal, with empty-node QC. See `references/connectome.md`.
+4. **Tensor scalar maps**: `scripts/dwi_scalars.sh <preproc_dwi> <mask> <outdir> <prefix>` - fits the tensor on the low-b shell to get FA/MD/AD/RD (multi-shell data automatically uses low b). See `references/scalar-metrics.md`.
+5. **Specific fiber bundles**: extract from the whole-brain tractogram with ROIs or automatic segmentation, then do along-tract quantification (confirm the ROI scheme case by case; do it manually with `tckedit`). See `references/bundles.md`.
 
-### 运行日志与恢复
+### Run log and resume
 
-维护 `<BIDS根>/derivatives/dwi-processing/sourcedata/dwi_status.tsv`，格式与前序 skill 一致（`status`：`in_progress`/`done`/`needs_review`/`failed`），并区分阶段（预处理/追踪/连接）。断点恢复方式同前序 skill：跳过 done、清理重跑 in_progress、不静默跳过 failed/needs_review。追踪的关键参数（streamline 数、SIFT2 设置等，核心原则第 4 条）一并记入。跨被试调度归 `batch-queue-management`。
+Maintain `<BIDS root>/derivatives/dwi-processing/sourcedata/dwi_status.tsv`, in the same format as the preceding skills (`status`: `in_progress`/`done`/`needs_review`/`failed`), distinguishing stages (preprocessing/tractography/connectivity). Checkpoint resume works as in the preceding skills: skip done, clean up and rerun in_progress, never silently skip failed/needs_review. Record the key tractography parameters (streamline count, SIFT2 settings, etc., core principle 4) as well. Cross-subject scheduling belongs to `batch-queue-management`.
 
-## 输出（BIDS Derivatives）
+## Outputs (BIDS Derivatives)
 
-放在 `derivatives/dwi-processing/`：
+Placed in `derivatives/dwi-processing/`:
 
 ```
-<BIDS根>/derivatives/dwi-processing/
+<BIDS root>/derivatives/dwi-processing/
 ├── dataset_description.json
 ├── sourcedata/dwi_status.tsv
 └── sub-<label>/[ses-<label>/]dwi/
-    sub-..._desc-preproc_dwi.nii.gz (+ .bval/.bvec/.json)   ← 预处理后 DWI
+    sub-..._desc-preproc_dwi.nii.gz (+ .bval/.bvec/.json)   <- preprocessed DWI
     sub-..._desc-brain_mask.nii.gz
-    sub-..._space-dwi_desc-meanb0_dwi.nii.gz                ← mean b0（供配准）
-    sub-..._model-tensor_param-FA_dwimap.nii.gz             ← FA（MD/AD/RD 同式）
-    sub-..._desc-<atlas>_connectome.tsv                     ← 连接矩阵
-    sub-..._desc-<atlas>_meta.json                          ← 追踪/SIFT2 参数记录
-    sub-..._desc-<bundle>_tractography.tck                  ← 特定纤维束（如需）
+    sub-..._space-dwi_desc-meanb0_dwi.nii.gz                <- mean b0 (for registration)
+    sub-..._model-tensor_param-FA_dwimap.nii.gz             <- FA (MD/AD/RD analogous)
+    sub-..._desc-<atlas>_connectome.tsv                     <- connectivity matrix
+    sub-..._desc-<atlas>_meta.json                          <- tractography/SIFT2 parameter record
+    sub-..._desc-<bundle>_tractography.tck                  <- specific fiber bundle (if needed)
 ```
 
-- 预处理后 DWI、mean b0 是配准和后续分析的输入；命名保持 `sub-`/`ses-` 与上游一致。
-- 连接矩阵的 `desc-<atlas>` 与 `cross-modal-registration` 传播用的 atlas 标签一致，便于对应。
-- 每个连接矩阵配套 `meta.json` 记录生成参数（核心原则第 4 条）。
-- 只有通过 QC 的结果写入；未通过的在 `dwi_status.tsv` 标记。
+- The preprocessed DWI and mean b0 are inputs to registration and subsequent analysis; keep `sub-`/`ses-` naming consistent with upstream.
+- The connectivity matrix's `desc-<atlas>` matches the atlas label used for propagation by `cross-modal-registration`, for easy correspondence.
+- Every connectivity matrix comes with a `meta.json` recording its generation parameters (core principle 4).
+- Only results that pass QC are written; failures are marked in `dwi_status.tsv`.
 
-## 与下游 skill 的衔接
+## Handoff to downstream skills
 
-- `neuroimaging-methods-text` 会读取 `meta.json` 和 `dwi_status.tsv` 生成方法学描述（预处理步骤、追踪参数、图谱等），因此参数记录务必完整准确。
-- 连接矩阵和标量图供用户做后续统计分析，本 skill 不做组间统计（那属于分析层，非本 skill 范围）。
+- `neuroimaging-methods-text` reads `meta.json` and `dwi_status.tsv` to generate the methods description (preprocessing steps, tractography parameters, atlas, etc.), so parameter records must be complete and accurate.
+- Connectivity matrices and scalar maps are for the user's subsequent statistical analysis; this skill does not do group-level statistics (that belongs to the analysis layer and is outside this skill's scope).
 
-## 完成后
+## After completion
 
 <!-- CONVENTIONS:methods-text-prompt:START -->
-处理步骤成功完成后（尤其一个 skill 的主要产出已生成并通过 QC），主动**询问用户**是否要为刚完成的步骤生成或更新论文方法学描述文本——因为本套 skill 已在每步记录了 `meta.json`（参数）和 `*_status.tsv`（状态/样本），正是生成方法学的数据来源，趁数据新、上下文清晰时生成最准确。这是**询问**，不是自动生成：得到用户肯定答复后，再由 `neuroimaging-methods-text` skill 处理；用户不需要就跳过，不擅自生成、也不反复追问。方法学文本的生成逻辑不在本步 skill 内实现，只发出询问。
+After a processing step completes successfully (especially once a skill's main outputs have been generated and passed QC), proactively **ask the user** whether to generate or update the paper methods description for the step just completed -- because this skill suite has recorded `meta.json` (parameters) and `*_status.tsv` (status/samples) at every step, which are exactly the data sources for methods text, and generating it while the data are fresh and the context is clear is most accurate. This is a **question**, not automatic generation: only after the user answers yes is it handled by the `neuroimaging-methods-text` skill; if the user does not need it, skip it -- do not generate it unilaterally, and do not ask repeatedly. The methods text generation logic is not implemented in this step's skill; it only asks the question.
 <!-- CONVENTIONS:methods-text-prompt:END -->
 
-## 常见问题排查
+## Troubleshooting
 
-- eddy 后仍有明显畸变：检查是否有反相位编码数据做了 topup；BBR 配准不能替代场校正（见 `cross-modal-registration` 的相关说明）。
-- FOD 在灰质/CSF 出现大量虚假峰：多为响应函数估计不当或未用多组织 CSD，见 `references/tractography.md`。
-- 连接矩阵大量空行：常为分区与 DWI 空间未对齐（配准问题）或分区标签与节点定义不匹配，回到配准步骤核对。
-- FA 值整体异常偏高/低：检查是否误用多壳全部数据拟合张量，见 `references/scalar-metrics.md`。
+- Obvious distortion remains after eddy: check whether reverse phase-encoding data was used for topup; BBR registration cannot substitute for field correction (see the relevant notes in `cross-modal-registration`).
+- Many spurious FOD peaks in gray matter/CSF: usually due to poor response function estimation or not using multi-tissue CSD; see `references/tractography.md`.
+- Many empty rows in the connectivity matrix: usually the parcellation is not aligned with DWI space (a registration problem) or the parcellation labels do not match the node definition; go back to the registration step and check.
+- FA values abnormally high/low overall: check whether the tensor was mistakenly fitted on all shells of multi-shell data; see `references/scalar-metrics.md`.

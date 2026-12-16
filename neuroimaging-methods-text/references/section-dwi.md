@@ -1,16 +1,16 @@
-# 方法学写法：DWI
+# Methods Writing: DWI
 
-## 要素（从 dwi-processing 的 dwi_status.tsv / meta.json 取）
-- 预处理顺序：去噪（MP-PCA/dwidenoise）、去 Gibbs、topup（如有反相位编码）、eddy、偏置场校正。
-- 响应函数与 CSD：单壳/多壳（dhollander + MSMT-CSD 或 tournier + CSD）；mtnormalise（如做）。
-- 追踪：iFOD2、ACT（5tt）、streamline 数、SIFT2。
-- 连接矩阵：图谱、边权重定义（SIFT2 加权等）。
-- 标量：张量拟合的 b 值范围（多壳提取的低 b shell）、FA/MD 等。
+## Elements (taken from dwi-processing's dwi_status.tsv / meta.json)
+- Preprocessing order: denoising (MP-PCA/dwidenoise), Gibbs-ringing removal, topup (if reverse phase-encoding is available), eddy, bias-field correction.
+- Response function and CSD: single-shell/multi-shell (dhollander + MSMT-CSD or tournier + CSD); mtnormalise (if done).
+- Tractography: iFOD2, ACT (5tt), streamline count, SIFT2.
+- Connectivity matrix: atlas, edge-weight definition (SIFT2-weighted, etc.).
+- Scalars: b-value range for tensor fitting (low-b shell extracted from multi-shell), FA/MD, etc.
 
-## 成段示例（英文）
-"Diffusion data were denoised (MP-PCA), corrected for Gibbs ringing, susceptibility (topup) and eddy-current/motion distortions (eddy), and bias-field corrected, using MRtrix3 (v<版本>) and FSL (v<版本>). <Multi-shell multi-tissue/Single-shell> constrained spherical deconvolution estimated fiber orientation distributions. Probabilistic tractography (iFOD2) with anatomically-constrained tractography generated <N> streamlines, weighted by SIFT2. Structural connectomes were constructed using the <atlas> parcellation. Diffusion tensor metrics (FA, MD) were computed from the b≤<值> shell."
+## Example paragraph (English)
+"Diffusion data were denoised (MP-PCA), corrected for Gibbs ringing, susceptibility (topup) and eddy-current/motion distortions (eddy), and bias-field corrected, using MRtrix3 (v<version>) and FSL (v<version>). <Multi-shell multi-tissue/Single-shell> constrained spherical deconvolution estimated fiber orientation distributions. Probabilistic tractography (iFOD2) with anatomically-constrained tractography generated <N> streamlines, weighted by SIFT2. Structural connectomes were constructed using the <atlas> parcellation. Diffusion tensor metrics (FA, MD) were computed from the b≤<value> shell."
 
-## 易漏项
-- streamline 数、SIFT2、ACT 都是复现关键参数，从 meta 取实测值。
-- 多壳数据 FA/MD 用了哪些 shell 要写明（否则读者无法判断张量拟合是否恰当）。
-- 无反相位编码时未做 topup 的局限，如实写。
+## Commonly missed items
+- Streamline count, SIFT2, and ACT are all key reproducibility parameters; take the measured values from meta.
+- For multi-shell data, state which shells were used for FA/MD (otherwise readers cannot judge whether the tensor fit was appropriate).
+- If topup was not done because no reverse phase-encoding was available, state the limitation truthfully.

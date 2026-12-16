@@ -2,48 +2,48 @@
 """
 check_references.py
 
-扫描每个 skill 文件夹内所有 .md 文件里对本地文件的引用（references/、
-scripts/、assets/ 路径，以及反引号包裹的 *.md / *.json 文件名），
-检测两类问题：
+Scan references to local files in all .md files inside each skill folder (references/,
+scripts/, assets/ paths, and backtick-quoted *.md / *.json filenames),
+and detect two kinds of problems:
 
-  1. 悬空引用：引用的文件在本 skill 文件夹内不存在。
-  2. 跨 skill 引用：引用路径指向了另一个 skill 文件夹内部的文件
-     （运行时读不到，因为每个 skill 只能稳定访问自己文件夹内的文件）。
+  1. Dangling reference: the referenced file does not exist inside this skill folder.
+  2. Cross-skill reference: the reference path points to a file inside another skill folder
+     (unreadable at runtime, because each skill can only reliably access files inside its own folder).
 
-用法：
-    python3 check_references.py --root .            # 扫描 root 下所有含 SKILL.md 的一级子目录
+Usage:
+    python3 check_references.py --root .            # scan all first-level subdirectories under root that contain SKILL.md
     python3 check_references.py --skill-dir dicom-to-nifti --skill-dir cross-modal-registration
 
-说明：
-    - 只检查“像本地文件路径”的引用。纯 skill 名字的概念性提及
-      （如反引号里的 `batch-queue-management`，不带 / 和扩展名）不算文件引用，
-      是说明协作关系用的，脚本会忽略。
-    - CONVENTIONS marker 里的内容是内联正文，不含文件引用，不受影响。
+Notes:
+    - Only references that "look like local file paths" are checked. Conceptual mentions of a bare skill name
+      (e.g. `batch-queue-management` in backticks, without / or an extension) are not file references;
+      they describe collaboration relationships, and the script ignores them.
+    - Content inside CONVENTIONS markers is inlined text without file references and is unaffected.
 """
 
 import argparse
 import re
 from pathlib import Path
 
-# 只检查“skill 内部文档/资源”类引用：
-#   1. 反引号里的 *.md 文件名（skill 内的说明文档互引）
-#   2. references/ scripts/ assets/ 开头的相对路径（.md/.py/.sh/.json）
-# 明确排除：数据产物文件名（.nii/.txt/.h5/.mat/.tsv/.bval/.bvec 等）、
-# 外部工具命令（如 antsRegistrationSyN.sh、dcm2niix——这些是软件命令不是本地文件）。
-# 外部命令的特征：不带 references//scripts//assets/ 前缀的裸 .sh/.py，视为命令而非文件。
+# Only check references to "skill-internal docs/resources":
+#   1. *.md filenames in backticks (cross-references between docs within the skill)
+#   2. relative paths starting with references/ scripts/ assets/ (.md/.py/.sh/.json)
+# Explicitly excluded: data output filenames (.nii/.txt/.h5/.mat/.tsv/.bval/.bvec, etc.),
+# external tool commands (e.g. antsRegistrationSyN.sh, dcm2niix -- these are software commands, not local files).
+# Signature of an external command: a bare .sh/.py without a references//scripts//assets/ prefix is treated as a command, not a file.
 REF_PATTERNS = [
     re.compile(r"`([^`\s]+?\.md)`"),
     re.compile(r"(?<![`\w])((?:references|scripts|assets)/[^\s`)，。]+\.(?:md|py|sh|json))"),
 ]
 
-# 含这些字符的引用是命名模板/通配，不是具体文件，跳过
+# References containing these characters are naming templates/wildcards, not concrete files; skip them
 PLACEHOLDER = re.compile(r"[<>*\[\]]")
 
-# 项目根目录级文件（不是任何 skill 的内部文档，是运行时项目上下文/配置文件）。
-# 这些在 SKILL.md 中被提及是概念性引用（告诉 Claude 去项目根找），不是 skill 内应存在的文件，跳过。
+# Project-root-level files (not internal docs of any skill, but runtime project context/config files).
+# Mentions of these in SKILL.md are conceptual references (telling Claude to look in the project root), not files that should exist inside the skill; skip them.
 PROJECT_LEVEL_FILES = {"CLAUDE.md", "AGENT.md", "AGENTS.md", "README.md", "pipeline.md"}
 
-# 已知的 skill 文件夹名（用于识别跨 skill 引用）。运行时自动填充。
+# Known skill folder names (used to identify cross-skill references). Filled automatically at runtime.
 KNOWN_SKILLS = set()
 
 
@@ -53,21 +53,21 @@ def collect_refs(md_text: str) -> set:
         for m in pat.finditer(md_text):
             ref = m.group(1).strip()
             if PLACEHOLDER.search(ref):
-                continue  # 命名模板/通配（如 references/*.md、desc-<atlas>_...），非具体文件
+                continue  # naming template/wildcard (e.g. references/*.md, desc-<atlas>_...), not a concrete file
             if ref in PROJECT_LEVEL_FILES:
-                continue  # 项目根目录级文件（CLAUDE.md/AGENT.md 等），概念性提及非 skill 内文档
+                continue  # project-root-level file (CLAUDE.md/AGENT.md, etc.), a conceptual mention, not an in-skill doc
             refs.add(ref)
     return refs
 
 
 def resolve_candidates(ref: str, md_file: Path, skill_root: Path) -> list:
-    """返回该引用可能对应的实际路径候选（用于判断是否存在）。"""
+    """Return candidate actual paths this reference may correspond to (used to check existence)."""
     candidates = []
-    # 相对 md 文件所在目录
+    # relative to the directory containing the md file
     candidates.append((md_file.parent / ref).resolve())
-    # 相对 skill 根
+    # relative to the skill root
     candidates.append((skill_root / ref).resolve())
-    # 裸文件名：skill 根下常见子目录
+    # bare filename: common subdirectories under the skill root
     if "/" not in ref:
         for sub in ("references", "scripts", "assets"):
             candidates.append((skill_root / sub / ref).resolve())
@@ -100,7 +100,7 @@ def main():
                 candidates = resolve_candidates(ref, md_file, skill_root)
                 exists_here = any(c.exists() for c in candidates)
 
-                # 跨 skill 检查：引用是否显式指向另一个已知 skill 文件夹
+                # cross-skill check: does the reference explicitly point into another known skill folder
                 cross = None
                 for other in KNOWN_SKILLS:
                     if other != skill_root.name and re.search(rf"\b{re.escape(other)}/", ref):
@@ -108,16 +108,16 @@ def main():
                         break
 
                 if cross:
-                    print(f"[跨SKILL] {md_file}:  引用 `{ref}` 指向 skill `{cross}` 内部文件，运行时读不到")
+                    print(f"[CROSS-SKILL] {md_file}:  reference `{ref}` points to a file inside skill `{cross}`, unreadable at runtime")
                     problems += 1
                 elif not exists_here:
-                    print(f"[悬空]   {md_file}:  引用 `{ref}` 在本 skill 内找不到对应文件")
+                    print(f"[DANGLING]    {md_file}:  reference `{ref}` has no corresponding file within this skill")
                     problems += 1
 
     if problems == 0:
-        print("✓ 未发现悬空或跨 skill 的文件引用。")
+        print("✓ No dangling or cross-skill file references found.")
     else:
-        print(f"\n共发现 {problems} 处问题，请修正为 skill 内引用或改为概念性提及（只提 skill 名、不指向对方文件）。")
+        print(f"\nFound {problems} problem(s) in total. Fix them as in-skill references or change them to conceptual mentions (name the skill only, without pointing to its files).")
 
 
 if __name__ == "__main__":

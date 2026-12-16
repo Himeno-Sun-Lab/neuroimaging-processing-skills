@@ -1,46 +1,46 @@
-# FreeSurfer 分割 QC
+# FreeSurfer segmentation QC
 
-分割是所有下游 ROI 的源头，QC 是整条流程的第一道也是最关键的质量关口。QC 不通过的结果不得写入 derivatives、不得交给下游（SKILL.md 核心原则第 2 条）。
+Segmentation is the source of all downstream ROIs; QC is the first and most critical quality gate of the whole pipeline. Results that fail QC must not be written to derivatives or handed downstream (SKILL.md core principle 2).
 
-## 必查项
+## Mandatory checks
 
-### 1. 皮层表面贴合度
-叠加 white/pial 表面到 T1（`freeview` 加载 `surf/lh.white`、`surf/lh.pial` 等），逐层检查：
-- white 表面是否贴合灰白质边界，pial 表面是否贴合灰质外缘。
-- 有无表面"跑飞"（塌陷进病变、膨出到脑外、跳过某段脑回）。
-- **若启用了 T2/FLAIR pial 精修**：把 pial 表面同时叠加到 T2/FLAIR 上检查外缘贴合，并与纯 T1 的 pial 结果对比，确认精修是改善而非恶化。精修通常改善软脑膜边界，但 T2/FLAIR 质量差或配准不准时可能拉偏；病变数据还需特别看病变区 pial 是否被异常信号误导（见 `lesion-handling.md`）。恶化则回退纯 T1 并在 `recon_status.tsv` 注明。
-- 额叶眶部、颞叶前部等信号易差的区域重点看。
+### 1. Cortical surface fit
+Overlay the white/pial surfaces on the T1 (load `surf/lh.white`, `surf/lh.pial`, etc. in `freeview`) and check slice by slice:
+- Whether the white surface follows the gray/white boundary and the pial surface follows the outer edge of the gray matter.
+- Whether the surface "runs off" anywhere (collapses into a lesion, bulges outside the brain, skips a stretch of gyrus).
+- **If T2/FLAIR pial refinement was enabled**: also overlay the pial surface on the T2/FLAIR to check the outer-edge fit, and compare against the T1-only pial result to confirm the refinement improved rather than worsened it. Refinement usually improves the pial boundary, but can pull it off when the T2/FLAIR is of poor quality or poorly registered; for lesion data, also check specifically whether the pial surface in the lesion area was misled by abnormal signal (see `lesion-handling.md`). If it got worse, fall back to T1-only and note this in `recon_status.tsv`.
+- Pay special attention to regions prone to poor signal, such as the orbitofrontal cortex and the anterior temporal lobe.
 
-### 2. aseg / aparc+aseg 分割
-叠加分区到 T1，检查：
-- 皮层下结构（丘脑、海马、壳核等）边界是否合理。
-- 有无明显错分（某结构被标到相邻结构、病变被误标为正常结构）。
-- 脑室分割是否合理（尤其脑室扩大的病例）。
+### 2. aseg / aparc+aseg segmentation
+Overlay the parcellation on the T1 and check:
+- Whether the boundaries of subcortical structures (thalamus, hippocampus, putamen, etc.) are reasonable.
+- Whether there are obvious misclassifications (a structure labeled as an adjacent structure, a lesion mislabeled as a normal structure).
+- Whether the ventricle segmentation is reasonable (especially in cases with enlarged ventricles).
 
-### 3. 脑提取（brainmask）
-- 是否有脑组织被误切（尤其病变旁）。
-- 是否有非脑组织（硬膜、静脉窦、眼球）被错误保留。
+### 3. Brain extraction (brainmask)
+- Whether any brain tissue was wrongly cut off (especially next to lesions).
+- Whether any non-brain tissue (dura, venous sinuses, eyeballs) was wrongly retained.
 
-### 4. 临床数据额外项
-- 对照已知病变/畸形位置（若有病变掩膜或影像报告），确认这些区域的分割状态，并按 `lesion-handling.md` 决定修复或标记。
-- 检查占位效应导致的邻近结构移位是否影响了看似正常区域的分割。
+### 4. Additional checks for clinical data
+- Compare against known lesion/malformation locations (if a lesion mask or radiology report is available), confirm the segmentation status in those regions, and decide whether to fix or flag per `lesion-handling.md`.
+- Check whether displacement of neighboring structures due to mass effect has affected the segmentation of seemingly normal regions.
 
-## QC 判定与记录
+## QC verdict and recording
 
-对每个被试给出明确判定，记入 `recon_status.tsv`：
-- **通过**（`done`）：分割整体可信，无需编辑或编辑后已修复。
-- **需复核/需编辑**（`needs_review`）：发现问题但可能可修复，进入人工编辑流程。
-- **失败/部分不可靠**（`failed` 或 `done` 但标注不可靠区域）：无法可靠修复，标记相应脑区/被试，告知用户。
+Give each subject an explicit verdict and record it in `recon_status.tsv`:
+- **Pass** (`done`): segmentation is trustworthy overall, needs no editing, or was fixed by editing.
+- **Needs review/needs editing** (`needs_review`): problems found but possibly fixable; enters the manual editing workflow.
+- **Failed/partially unreliable** (`failed`, or `done` with unreliable regions annotated): cannot be reliably fixed; flag the corresponding regions/subject and inform the user.
 
-不要用"跑完没报错"代替 QC 判定——FreeSurfer 在异常解剖上最典型的失败恰恰是无报错的错误分割。
+Do not substitute "finished without errors" for a QC verdict -- FreeSurfer's most typical failure on abnormal anatomy is precisely an incorrect segmentation with no error.
 
-## 编辑后重跑
+## Rerun after editing
 
-人工编辑（control points / wm / brainmask，见 `lesion-handling.md`）后，重跑对应的 recon-all 阶段，然后**重新执行本 QC**，确认修复有效且未引入新问题。编辑—重跑—QC 可能需要多轮。
+After manual editing (control points / wm / brainmask, see `lesion-handling.md`), rerun the corresponding recon-all stages and then **perform this QC again** to confirm the fix worked and introduced no new problems. The edit-rerun-QC cycle may take several rounds.
 
-## 批量场景的 QC
+## QC in batch scenarios
 
-大批量时逐个精细 QC 成本高，可分层：
-- 先用自动指标（如 Euler number、各结构体积的离群检测）筛出高风险被试优先人工查看——但自动指标只用于**排序优先级**，不能替代对最终交付被试的人工确认，尤其临床数据自动指标本身也可能被异常解剖误导。
-- 所有被标记进入下游分析的被试，其关键 ROI 所在区域都应至少经过一次人工确认。
-- QC 结果和标记统一进 `recon_status.tsv`，供 `batch-queue-management` 汇总和 `cross-modal-registration` 判断哪些可安全传播。
+With large batches, detailed per-subject QC is costly; it can be tiered:
+- First use automated metrics (e.g. Euler number, outlier detection on structure volumes) to pick out high-risk subjects for priority manual review -- but automated metrics are only for **ranking priority** and cannot replace manual confirmation of the subjects finally delivered, especially since on clinical data the automated metrics themselves can be misled by abnormal anatomy.
+- For every subject marked for inclusion in downstream analyses, the regions containing its key ROIs should be manually confirmed at least once.
+- QC results and flags all go into `recon_status.tsv`, for aggregation by `batch-queue-management` and for `cross-modal-registration` to decide which can be safely propagated.
